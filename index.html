@@ -67,6 +67,17 @@ body{
 .read{margin-top:2vmin;border:none;border-radius:5vmin;padding:1.8vmin;font-family:'Jua',sans-serif;font-size:4.4vmin;color:#fff;background:linear-gradient(145deg,#b9a8ff,#8fb4ff);box-shadow:0 .8vmin 2vmin rgba(130,110,220,.35);cursor:pointer}
 .read:disabled{opacity:.45}
 
+/* 문화 탭 */
+.tabs{display:flex;gap:1.2vmin;margin-bottom:1.6vmin}
+.tab{flex:1;min-height:max(40px,6vmin);border:none;border-radius:3vmin;font-family:'Jua',sans-serif;font-size:max(14px,2.8vmin);color:var(--ink);background:#fff;cursor:pointer;padding:0 .6vmin;white-space:nowrap;--d:max(3px,.5vmin);--edge:#d6c2e6;box-shadow:0 var(--d) 0 var(--edge)}
+.tab.on{background:#b9a8ff;color:#fff;--edge:#7d71d9}
+.tab:active{transform:translateY(calc(var(--d) - 1px));box-shadow:0 1px 0 var(--edge)}
+.tab:disabled{opacity:.4}
+.desc.pic{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:1.4vmin}
+.desc.pic .big{font-size:min(13vmin,16vw);line-height:1.1;letter-spacing:.5vmin}
+.desc.pic .cap{font-size:min(3.8vmin,3.4vw);line-height:1.5}
+.desc.pic .none{opacity:.7}
+@media (max-height:420px){.desc.pic .big{font-size:9vmin}.desc.pic .cap{font-size:3.4vmin}}
 /* 나라 둘러보기 */
 .sheet{position:fixed;inset:0;background:rgba(255,244,230,.97);z-index:10;display:none;flex-direction:column;padding:2.5vmin}
 .sheet.open{display:flex}
@@ -102,6 +113,7 @@ body{
 .aiedu-home:focus-visible{outline:3px solid #f08a00;outline-offset:2px}
 </style>
 <script src="../aiedu-log.js"></script>
+<script src="culture.js"></script>
 </head>
 <body>
 <a class="aiedu-home" href="../" title="AIEDU 처음으로" aria-label="AIEDU 허브로 돌아가기"><svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><polygon points="32,6 39.2,23.6 58,25.2 43.7,37.6 48.1,56 32,46.2 15.9,56 20.3,37.6 6,25.2 24.8,23.6" fill="#ff7aa8" stroke="#ff7aa8" stroke-width="6" stroke-linejoin="round"/><ellipse cx="25.5" cy="33" rx="2.4" ry="3.2" fill="#4a3426"/><ellipse cx="38.5" cy="33" rx="2.4" ry="3.2" fill="#4a3426"/><ellipse cx="20.5" cy="39.5" rx="3.4" ry="2.1" fill="#ff4f86" opacity=".5"/><ellipse cx="43.5" cy="39.5" rx="3.4" ry="2.1" fill="#ff4f86" opacity=".5"/><path d="M28 39.5q4 4.4 8 0" fill="none" stroke="#4a3426" stroke-width="2.4" stroke-linecap="round"/></svg></a>
@@ -148,6 +160,12 @@ document.addEventListener('touchstart',function(){},{passive:true});
   </section>
 
   <section class="card desc-pane">
+    <div class="tabs" id="tabs" role="tablist">
+      <button class="tab on" data-t="0" role="tab">📖 이야기</button>
+      <button class="tab" data-t="1" role="tab">🎎 문화</button>
+      <button class="tab" data-t="2" role="tab">🍽️ 음식</button>
+      <button class="tab" data-t="3" role="tab">👘 옷</button>
+    </div>
     <div class="desc" id="desc">마이크를 누르고 "프랑스"처럼 말해 보세요. 국기와 이야기가 나와요!</div>
     <button class="read" id="read" disabled>🔊 읽어주기</button>
   </section>
@@ -468,9 +486,37 @@ function speakAll(c){
   speakName(c);
   say(c[4], 'ko-KR');
 }
+// 문화 탭: 0 이야기, 1 문화, 2 음식, 3 옷 — culture.js 의 CULT[코드] = [[그림,설명]×3]
+const DESC0 = $('desc').textContent;
+let tab = 0;
+const TAB_NAME = ['', '전통 문화', '전통 음식', '전통 옷'];
+function tabText(c){
+  if(tab===0) return c[4];
+  const it = window.CULT && CULT[c[0]] && CULT[c[0]][tab-1];
+  return it ? it[1] : '';
+}
+function renderDesc(){
+  const d = $('desc'), c = current;
+  document.querySelectorAll('#tabs .tab').forEach(b=>{ const on = +b.dataset.t===tab; b.classList.toggle('on',on); b.setAttribute('aria-selected',on); b.disabled = !c; });
+  d.scrollTop = 0;
+  if(!c || tab===0){ d.classList.remove('pic'); d.textContent = c ? c[4] : DESC0; return; }
+  const it = window.CULT && CULT[c[0]] && CULT[c[0]][tab-1];
+  d.classList.add('pic'); d.textContent = '';
+  const a = document.createElement('div'), b = document.createElement('div');
+  if(it){ a.className='big'; a.textContent = it[0]; b.className='cap'; b.textContent = it[1]; }
+  else { a.className='big'; a.textContent='🧐'; b.className='cap none'; b.textContent='이 이야기는 곧 준비할게요!'; }
+  d.append(a,b);
+}
+$('tabs').onclick = e=>{
+  const b = e.target.closest('.tab'); if(!b || !current) return;
+  tab = +b.dataset.t; renderDesc();
+  window.aieduLog && aieduLog('use','tab');
+  if(tab>0 && tabText(current)) { stopSpeak(); say(current[1]+'의 '+TAB_NAME[tab]+'. '+tabText(current), 'ko-KR'); }
+  else if(tab===0) { stopSpeak(); say(current[4],'ko-KR'); }
+};
 function readDesc(){
   if(!current || busy()) return;
-  say(current[1]+'. '+current[4], 'ko-KR');
+  say(current[1]+'. '+(tab===0?current[4]:TAB_NAME[tab]+'. '+tabText(current)), 'ko-KR');
 }
 
 
@@ -574,7 +620,7 @@ function show(c, say=true){
   $('ko').style.setProperty('--n', Math.max(c[1].length,3));
   drawMap(c);
   $('en').textContent = c[2];
-  $('desc').textContent = c[4];
+  tab = 0; renderDesc();
   status('🎉 '+c[1]+'!');
   if(say) speakAll(c); else refresh();
 }
