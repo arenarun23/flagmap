@@ -514,10 +514,15 @@ function renderDesc(){
 // 글이 칸보다 길면 글씨를 조금씩(최대 약 30%) 줄여 본다. 그래도 넘치면 스크롤 막대로 본다.
 function fitDesc(){
   const d = $('desc'); d.style.fontSize='';
-  let sz = parseFloat(getComputedStyle(d).fontSize); const min = Math.max(sz*0.7, 13);
-  while(d.scrollHeight > d.clientHeight+1 && sz > min){ sz -= 1; d.style.fontSize = sz+'px'; }
+  let sz = parseFloat(getComputedStyle(d).fontSize); const min = Math.max(sz*0.55, 13);
+  while(d.scrollHeight > d.clientHeight+1 && sz > min){ sz -= 0.5; d.style.fontSize = sz+'px'; }
 }
-addEventListener('resize', ()=>{ clearTimeout(fitDesc.t); fitDesc.t = setTimeout(fitDesc,120); });
+function fitSoon(){ clearTimeout(fitDesc.t); fitDesc.t = setTimeout(fitDesc,60); }
+addEventListener('resize', fitSoon);
+// 글꼴이 늦게 불러와져 글자 크기가 바뀌거나 칸 크기가 바뀌면 다시 맞춘다
+if(document.fonts && document.fonts.ready) document.fonts.ready.then(fitSoon);
+if(window.ResizeObserver) new ResizeObserver(fitSoon).observe($('desc'));
+setTimeout(fitSoon, 600);
 $('tabs').onclick = e=>{
   const b = e.target.closest('.tab'); if(!b || !current) return;
   tab = +b.dataset.t; renderDesc();
