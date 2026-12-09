@@ -63,7 +63,7 @@ body{
 
 /* 오른쪽 아래: 설명 */
 .desc-pane{background:var(--lav);display:flex;flex-direction:column;padding:3vmin}
-.desc{flex:1;overflow:auto;font-size:min(3.8vmin,3.4vw);line-height:1.6;background:rgba(255,255,255,.55);border-radius:3vmin;padding:2.4vmin 3vmin}
+.desc{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;scrollbar-width:auto;scrollbar-color:#b9a8ff rgba(185,168,255,.25);font-size:min(3.8vmin,3.4vw);line-height:1.6;background:rgba(255,255,255,.55);border-radius:3vmin;padding:2.4vmin 3vmin}
 .read{margin-top:2vmin;border:none;border-radius:5vmin;padding:1.8vmin;font-family:'Jua',sans-serif;font-size:4.4vmin;color:#fff;background:linear-gradient(145deg,#b9a8ff,#8fb4ff);box-shadow:0 .8vmin 2vmin rgba(130,110,220,.35);cursor:pointer}
 .read:disabled{opacity:.45}
 
@@ -73,11 +73,15 @@ body{
 .tab.on{background:#b9a8ff;color:#fff;--edge:#7d71d9}
 .tab:active{transform:translateY(calc(var(--d) - 1px));box-shadow:0 1px 0 var(--edge)}
 .tab:disabled{opacity:.4}
-.desc.pic{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:1.4vmin}
+.desc.pic{display:flex;flex-direction:column;align-items:center;justify-content:safe center;text-align:center;gap:1.4vmin}
 .desc.pic .big{font-size:min(13vmin,16vw);line-height:1.1;letter-spacing:.5vmin}
-.desc.pic .cap{font-size:min(3.8vmin,3.4vw);line-height:1.5}
+.desc.pic .cap{font-size:1em;line-height:1.5}
+/* 설명이 길 때: 글씨를 줄여 보고(JS), 그래도 넘치면 오른쪽에 늘 보이는 스크롤 막대 */
+.desc::-webkit-scrollbar{width:max(12px,1.8vmin)}
+.desc::-webkit-scrollbar-track{background:rgba(185,168,255,.25);border-radius:2vmin}
+.desc::-webkit-scrollbar-thumb{background:#b9a8ff;border-radius:2vmin;border:2px solid rgba(255,255,255,.7)}
 .desc.pic .none{opacity:.7}
-@media (max-height:420px){.desc.pic .big{font-size:9vmin}.desc.pic .cap{font-size:3.4vmin}}
+@media (max-height:420px){.desc.pic .big{font-size:9vmin}.desc.pic{font-size:3.4vmin}}
 /* 나라 둘러보기 */
 .sheet{position:fixed;inset:0;background:rgba(255,244,230,.97);z-index:10;display:none;flex-direction:column;padding:2.5vmin}
 .sheet.open{display:flex}
@@ -499,14 +503,21 @@ function renderDesc(){
   const d = $('desc'), c = current;
   document.querySelectorAll('#tabs .tab').forEach(b=>{ const on = +b.dataset.t===tab; b.classList.toggle('on',on); b.setAttribute('aria-selected',on); b.disabled = !c; });
   d.scrollTop = 0;
-  if(!c || tab===0){ d.classList.remove('pic'); d.textContent = c ? c[4] : DESC0; return; }
+  if(!c || tab===0){ d.classList.remove('pic'); d.textContent = c ? c[4] : DESC0; fitDesc(); return; }
   const it = window.CULT && CULT[c[0]] && CULT[c[0]][tab-1];
   d.classList.add('pic'); d.textContent = '';
   const a = document.createElement('div'), b = document.createElement('div');
   if(it){ a.className='big'; a.textContent = it[0]; b.className='cap'; b.textContent = it[1]; }
   else { a.className='big'; a.textContent='🧐'; b.className='cap none'; b.textContent='이 이야기는 곧 준비할게요!'; }
-  d.append(a,b);
+  d.append(a,b); fitDesc();
 }
+// 글이 칸보다 길면 글씨를 조금씩(최대 약 30%) 줄여 본다. 그래도 넘치면 스크롤 막대로 본다.
+function fitDesc(){
+  const d = $('desc'); d.style.fontSize='';
+  let sz = parseFloat(getComputedStyle(d).fontSize); const min = Math.max(sz*0.7, 13);
+  while(d.scrollHeight > d.clientHeight+1 && sz > min){ sz -= 1; d.style.fontSize = sz+'px'; }
+}
+addEventListener('resize', ()=>{ clearTimeout(fitDesc.t); fitDesc.t = setTimeout(fitDesc,120); });
 $('tabs').onclick = e=>{
   const b = e.target.closest('.tab'); if(!b || !current) return;
   tab = +b.dataset.t; renderDesc();
