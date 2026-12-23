@@ -1,4 +1,5 @@
 /* 3D 지구본 (구글어스 프로 느낌): 끌어서 돌리고, 손가락으로 벌려 확대하고, 나라를 누르면 알려 줘요.
+ * 바탕은 NASA 위성사진 + 높이 음영(earth/, WebGL2). 못 쓰는 기기는 색칠 지도로 보인다.
  * 정적 파일만 사용(외부 호출 없음). index.html 의 LAND·GEO·C·show 를 가져다 쓴다. */
 (function(){
 'use strict';
@@ -10,13 +11,47 @@ let sel = null, hov = null, hoverPt = null;
 let auto = true, showNames = true, showGrid = false;
 let open = false, dirty = true, raf = 0, lastT = 0;
 let fly = null, vLon = 0, vLat = 0;
+let sat = true, gl = null, glc = null, sky = null, U = null, texH = 0;   // 위성사진 보기(texH>0 이면 준비됨)
+const MAXZ = 18;
 const stars = Array.from({length:150}, (_,i)=>{ const r = (n)=>{ const x = Math.sin(i*127.1+n*311.7)*43758.5453; return x-Math.floor(x); }; return [r(1),r(2),r(3)*1.4+.4,r(4)*.6+.35]; });
 const PAL = ['#ffe08a','#ffc59a','#b9ec9a','#d9c8ff','#ffc2dc','#a8ebd4','#f6ee8c','#ffb7a8'];
 const NAMES = [
-  ['아시아',45,90,'c'],['유럽',52,15,'c'],['아프리카',6,21,'c'],['북아메리카',46,-100,'c'],['남아메리카',-14,-60,'c'],['오세아니아',-25,135,'c'],['남극',-80,40,'c'],
+  ['아시아',45,90,'c'],['유럽',52,15,'c'],['아프리카',6,21,'c'],['북아메리카',46,-100,'c'],['남아메리카',-14,-60,'c'],['오세아니아',-9,168,'c'],['남극',-80,40,'c'],
   ['태평양',5,-150,'o'],['대서양',12,-35,'o'],['인도양',-14,80,'o'],['북극해',84,10,'o'],['남극해',-66,-110,'o']];
 
+// 땅 모양 이름(위성사진에서만)
+const LANDFORMS = [['히말라야산맥',29.5,83],['사하라 사막',23.5,12],['아마존 열대우림',-5,-63],['안데스산맥',-24,-68],['로키산맥',46,-114],['알프스산맥',46.6,9.5],['고비 사막',42.5,106],['티베트고원',33.5,88],['우랄산맥',61,60],['그레이트빅토리아 사막',-28.5,128],['시베리아',64,105],['마리아나 해구',13,145],['대서양 가운데 바다 산맥',28,-43],['그랜드 캐니언',36.2,-112.5],['백두산',42,128.05],['한라산',33.36,126.53],['킬리만자로산',-3.07,37.35],['후지산',35.36,138.73],['에베레스트산',27.99,86.92],['울릉도',37.5,130.87],['독도',37.241,131.866]];
+
 /* ───── 데이터 준비 ───── */
+function makePoly(lonlat){   // [경도, 위도, …](도)
+  const mk = a=>{
+    const n = a.length/2, q = {n, lo:new Float32Array(n), la:new Float32Array(n), sLo:new Float32Array(n), cLo:new Float32Array(n), sLa:new Float32Array(n), cLa:new Float32Array(n), cut:new Uint8Array(n)};
+    for(let i=0;i<n;i++){ const l = a[2*i]*D2R, p = a[2*i+1]*D2R; q.lo[i]=l; q.la[i]=p; q.sLo[i]=Math.sin(l); q.cLo[i]=Math.cos(l); q.sLa[i]=Math.sin(p); q.cLa[i]=Math.cos(p); q.cut[i] = Math.abs(a[2*i])>179.95 || a[2*i+1]<-89.5 ? 1 : 0; }
+    return q;
+  };
+  const q = mk(lonlat), n = q.n;
+  let vx=0,vy=0,vz=0,x0=1e9,x1=-1e9,y0=1e9,y1=-1e9,rad=0;
+  for(let i=0;i<n;i++){ vx+=q.cLa[i]*q.cLo[i]; vy+=q.cLa[i]*q.sLo[i]; vz+=q.sLa[i]; x0=Math.min(x0,q.lo[i]); x1=Math.max(x1,q.lo[i]); y0=Math.min(y0,q.la[i]); y1=Math.max(y1,q.la[i]); }
+  const m = Math.hypot(vx,vy,vz)||1; vx/=m; vy/=m; vz/=m;
+  for(let i=0;i<n;i++) rad = Math.max(rad, Math.acos(clamp(vx*q.cLa[i]*q.cLo[i]+vy*q.cLa[i]*q.sLo[i]+vz*q.sLa[i],-1,1)));
+  Object.assign(q,{vx,vy,vz,rad,x0,x1,y0,y1});
+  // 멀리서 볼 때 쓰는 성긴 모양(0.35도 간격)
+  if(n>12){ const c = [lonlat[0],lonlat[1]]; for(let i=1;i<n;i++){ const k = c.length; if(q.cut[i] || Math.hypot((lonlat[2*i]-c[k-2])*q.cLa[i], lonlat[2*i+1]-c[k-1])>.35) c.push(lonlat[2*i],lonlat[2*i+1]); } if(c.length>=6) q.far = mk(c); }
+  return q;
+}
+// 정밀한 국경선(Natural Earth 1:50m)으로 바꿔 끼운다. 못 받으면 원래 모양 그대로.
+function loadBorders(){
+  fetch('earth/borders.json').then(r=>{ if(!r.ok) throw 0; return r.json(); }).then(j=>{
+    const by = {}; countries.forEach(o=>by[o.a3]=o); const byA3 = {}; C.forEach(c=>{ if(GEO[c[0]]) byA3[GEO[c[0]][3]] = c; });
+    Object.keys(j.p).forEach(a3=>{
+      const polys = j.p[a3].map(f=>{ const a = new Array(f.length); let x=0,y=0; for(let i=0;i<f.length;i+=2){ x+=f[i]; y+=f[i+1]; a[i]=x/j.q; a[i+1]=y/j.q; } return makePoly(a); });
+      let o = by[a3]; if(o){ o.polys = polys; return; }
+      const c = byA3[a3]||null; o = {a3,c,polys,color:PAL[(a3.charCodeAt(0)*7+a3.charCodeAt(2))%PAL.length],range:8};
+      if(c){ o.code = c[0]; byCode['__'+c[0]] = o; } countries.push(o);
+    });
+    dirty = true; kick();
+  }).catch(()=>{});
+}
 function build(){
   const byA3 = {};
   C.forEach(c=>{ const gg = GEO[c[0]]; if(gg) byA3[gg[3]] = c; byCode[c[0]] = c; });
@@ -25,19 +60,8 @@ function build(){
     LAND[a3].split('M').forEach(seg=>{
       if(!seg) return;
       const pts = seg.replace('Z','').split('L').map(p=>p.split(' ').map(Number));
-      const n = pts.length; if(n<3) return;
-      const lo = new Float32Array(n), la = new Float32Array(n), sLo = new Float32Array(n), cLo = new Float32Array(n), sLa = new Float32Array(n), cLa = new Float32Array(n);
-      let vx=0,vy=0,vz=0, x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;
-      pts.forEach(([x,y],i)=>{
-        const l=(x-180)*D2R, p=(90-y)*D2R;
-        lo[i]=l; la[i]=p; sLo[i]=Math.sin(l); cLo[i]=Math.cos(l); sLa[i]=Math.sin(p); cLa[i]=Math.cos(p);
-        vx+=cLa[i]*cLo[i]; vy+=cLa[i]*sLo[i]; vz+=sLa[i];
-        if(l<x0)x0=l; if(l>x1)x1=l; if(p<y0)y0=p; if(p>y1)y1=p;
-      });
-      const m = Math.hypot(vx,vy,vz)||1; vx/=m; vy/=m; vz/=m;
-      let rad = 0;   // 중심에서 가장 먼 점까지의 각도
-      for(let i=0;i<n;i++){ const d = vx*cLa[i]*cLo[i]+vy*cLa[i]*sLo[i]+vz*sLa[i]; rad = Math.max(rad, Math.acos(Math.min(1,d))); }
-      polys.push({n,lo,la,sLo,cLo,sLa,cLa,vx,vy,vz,rad,x0,x1,y0,y1});
+      if(pts.length<3) return;
+      polys.push(makePoly(pts.flatMap(([x,y])=>[x-180,90-y])));
     });
     const c = byA3[a3] || null;
     let h = 0; for(let i=0;i<a3.length;i++) h = (h*31 + a3.charCodeAt(i))|0;
@@ -68,6 +92,7 @@ function ui(){
 .g3-x{position:absolute;right:8px;top:8px;background:#ff9cc0;color:#fff;box-shadow:0 3px 0 #d9709a,0 4px 10px rgba(0,0,0,.35)}
 .g3-compass svg{width:34px;height:34px;transition:transform .08s linear}
 .g3-hint{position:absolute;left:50%;top:14px;transform:translateX(-50%);padding:6px 16px;border-radius:20px;background:rgba(20,30,80,.55);font-size:15px;white-space:nowrap;pointer-events:none;transition:opacity .6s;max-width:calc(100% - 300px);overflow:hidden;text-overflow:ellipsis}
+.g3-src{position:absolute;right:8px;bottom:3px;font-size:10px;opacity:.6;pointer-events:none;font-family:sans-serif}
 .g3-card{position:absolute;left:64px;right:64px;bottom:10px;max-width:640px;margin:0 auto;display:none;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-radius:22px;background:rgba(255,255,255,.96);color:#4a3b6b;box-shadow:0 6px 20px rgba(0,0,0,.45)}
 .g3-card.show{display:flex}
 .g3-card img{height:50px;width:auto;max-width:76px;border-radius:8px;border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3);object-fit:contain;background:#fff}
@@ -91,17 +116,19 @@ function ui(){
 @media (max-width:620px){.g3-hint{display:none}.g3-card{left:58px;right:58px}}`;
   document.head.appendChild(st);
   ov = el('div','g3'); ov.id = 'g3'; ov.setAttribute('role','dialog'); ov.setAttribute('aria-label','3D 지구본');
-  ov.innerHTML = `<canvas id="g3c"></canvas>
+  ov.innerHTML = `<canvas id="g3sky"></canvas><canvas id="g3gl"></canvas><canvas id="g3c"></canvas>
 <div class="g3-title">🌍 우리 지구</div>
 <button class="g3-b g3-x" id="g3x" title="닫기" aria-label="닫기">✖</button>
 <div class="g3-hint" id="g3hint">👆 끌어서 돌려요 · 두 손가락으로 벌리면 커져요 · 나라를 눌러 보세요</div>
 <div class="g3-col g3-l">
+  <button class="g3-b on" id="g3sat" title="위성사진 / 색칠 지도" aria-label="위성사진과 색칠 지도 바꾸기">🛰️</button>
   <button class="g3-b" id="g3find" title="나라 찾기" aria-label="나라 찾기">🔍</button>
   <button class="g3-b" id="g3rand" title="아무 나라" aria-label="아무 나라">🎲</button>
   <button class="g3-b on" id="g3names" title="나라 이름 보기" aria-label="나라 이름 보기">🏷️</button>
   <button class="g3-b" id="g3grid" title="가로세로 선" aria-label="가로세로 선">🌐</button>
   <button class="g3-b on" id="g3auto" title="저절로 돌기" aria-label="저절로 돌기">🔄</button>
 </div>
+<div class="g3-src">위성사진 NASA · 높이 NOAA · 국경 Natural Earth</div>
 <div class="g3-col g3-r" style="top:62px">
   <button class="g3-b g3-compass" id="g3north" title="북쪽이 위로" aria-label="북쪽이 위로"><svg viewBox="0 0 40 40" id="g3needle"><circle cx="20" cy="20" r="17" fill="#fff" stroke="#b9a8e6" stroke-width="2"/><path d="M20 5 L25 21 L20 18 L15 21Z" fill="#ff5f9a"/><path d="M20 35 L25 21 L20 24 L15 21Z" fill="#9aa5c4"/><text x="20" y="15.5" font-size="7" text-anchor="middle" fill="#fff" font-weight="700">N</text></svg></button>
   <button class="g3-b" id="g3in" title="크게" aria-label="크게">➕</button>
@@ -110,7 +137,8 @@ function ui(){
 <div class="g3-card" id="g3card"><img id="g3flag" alt=""><div class="g3-nm"><b id="g3ko"></b><span id="g3en"></span></div><div class="g3-em" id="g3em"></div><button class="g3-b" id="g3say" title="이름 듣기" aria-label="이름 듣기" style="border-radius:50%">🔊</button><button class="g3-go" id="g3go">📖 자세히</button></div>
 <div class="g3-find" id="g3fp"><div class="g3-fh"><input id="g3q" placeholder="나라 이름을 써 보세요" autocomplete="off"><button class="g3-b" id="g3fx" aria-label="닫기">✖</button></div><div class="g3-fg" id="g3fg"></div></div>`;
   document.body.appendChild(ov);
-  cv = ov.querySelector('#g3c'); g = cv.getContext('2d');
+  cv = ov.querySelector('#g3c'); g = cv.getContext('2d'); glc = ov.querySelector('#g3gl'); sky = ov.querySelector('#g3sky');
+  initGL(); loadBorders(); if(!gl) ov.querySelector('#g3sat').style.display = 'none';
   const $$ = id => ov.querySelector('#'+id);
 
   $$('g3x').onclick = close;
@@ -118,6 +146,7 @@ function ui(){
   $$('g3out').onclick = ()=>zoomTo(zoom/1.6);
   $$('g3north').onclick = ()=>flyTo(lat0, lon0, zoom, 0, 500);
   const tog = (id, get, set)=>{ $$(id).onclick = e=>{ set(!get()); e.currentTarget.classList.toggle('on', get()); dirty = true; }; };
+  tog('g3sat', ()=>sat, v=>sat=v);
   tog('g3names', ()=>showNames, v=>showNames=v);
   tog('g3grid', ()=>showGrid, v=>showGrid=v);
   tog('g3auto', ()=>auto, v=>{ auto=v; });
@@ -142,7 +171,7 @@ function ui(){
     p.x = e.clientX; p.y = e.clientY;
     if(ptr.size===2 && pinch){
       const [a,b] = [...ptr.values()]; const d = Math.hypot(a.x-b.x,a.y-b.y), an = Math.atan2(b.y-a.y,b.x-a.x);
-      if(pinch.d>0) zoom = clamp(zoom*d/pinch.d, .8, 40);
+      if(pinch.d>0) zoom = clamp(zoom*d/pinch.d, .8, MAXZ);
       let da = an-pinch.a; if(da>Math.PI) da-=TAU; if(da<-Math.PI) da+=TAU; hd -= da;
       pinch.d = d; pinch.a = an; dirty = true; return;
     }
@@ -163,7 +192,7 @@ function ui(){
     if(ptr.size===0 && down){
       const now = performance.now(), tap = down.moved<=8 && now-down.t<600;
       if(tap){
-        if(now-lastTap.t<350 && Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<30){ const ll = unproject(e.clientX,e.clientY); lastTap.t = 0; if(ll) flyTo(ll[0],ll[1],clamp(zoom*2,.8,40),hd,500); else zoomTo(zoom*2); }
+        if(now-lastTap.t<350 && Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<30){ const ll = unproject(e.clientX,e.clientY); lastTap.t = 0; if(ll) flyTo(ll[0],ll[1],clamp(zoom*2,.8,MAXZ),hd,500); else zoomTo(zoom*2); }
         else { lastTap = {t:now,x:e.clientX,y:e.clientY}; tapAt(e.clientX,e.clientY); }
         vLon = vLat = 0;
       } else if(now-down.lt>90){ vLon = vLat = 0; }
@@ -172,7 +201,7 @@ function ui(){
   };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
   cv.addEventListener('pointerleave', e=>{ if(e.pointerType==='mouse'){ hov = null; hoverPt = null; cv.classList.remove('hand'); dirty = true; } });
-  cv.addEventListener('wheel', e=>{ e.preventDefault(); stopAuto(); zoom = clamp(zoom*Math.exp(-e.deltaY*(e.deltaMode?0.05:0.0016)), .8, 40); dirty = true; }, {passive:false});
+  cv.addEventListener('wheel', e=>{ e.preventDefault(); stopAuto(); zoom = clamp(zoom*Math.exp(-e.deltaY*(e.deltaMode?0.05:0.0016)), .8, MAXZ); dirty = true; }, {passive:false});
   addEventListener('keydown', e=>{
     if(!open || ov.querySelector('#g3fp').classList.contains('show') && e.key!=='Escape') return;
     const k = e.key, R = base*zoom, st = 0.12/Math.max(1,zoom);
@@ -191,6 +220,8 @@ function resize(){
   W = ov.clientWidth; H = ov.clientHeight; if(!W||!H) return;
   cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr);
   base = Math.min(W,H)*0.44; dirty = true;
+  glc.width = sky.width = cv.width; glc.height = sky.height = cv.height;
+  g.setTransform(dpr,0,0,dpr,0,0); const k = sky.getContext('2d'); k.setTransform(dpr,0,0,dpr,0,0); drawSky(k); kick();
 }
 
 /* ───── 나라 찾기 ───── */
@@ -207,7 +238,7 @@ function fillFind(q){
 }
 
 /* ───── 움직임 ───── */
-function zoomTo(z){ stopAuto(); flyTo(lat0, lon0, clamp(z,.8,40), hd, 260); }
+function zoomTo(z){ stopAuto(); flyTo(lat0, lon0, clamp(z,.8,MAXZ), hd, 260); }
 function flyTo(lat, lon, z, h, ms){
   stopAuto();
   let dl = lon-lon0; dl = ((dl+Math.PI)%TAU+TAU)%TAU-Math.PI;
@@ -216,7 +247,13 @@ function flyTo(lat, lon, z, h, ms){
   dirty = true; kick();
 }
 function targetZoom(c){
-  const gg = GEO[c[0]]; const R = .4*Math.min(W,H)/(Math.max(5,gg[2])*D2R);
+  let half = GEO[c[0]][2]*D2R/2; const o = shapeOf(c[0]);   // 나라 반지름(각도): 큰 땅들을 다 담는 크기
+  if(o && o.polys.length){
+    const m = o.polys.reduce((a,x)=>x.rad>a.rad?x:a); let e = m.rad;
+    o.polys.forEach(q=>{ if(q.rad>m.rad*.25) e = Math.max(e, Math.acos(clamp(q.vx*m.vx+q.vy*m.vy+q.vz*m.vz,-1,1))+q.rad); });
+    half = Math.min(half, e);
+  }
+  const R = .24*Math.min(W,H)/Math.max(half,.01);
   return clamp(R/base, 1.3, 12);
 }
 function pick(c, fl){
@@ -283,14 +320,111 @@ function hit(px,py){
   return best;
 }
 
+/* ───── 위성사진(WebGL2): 화면 점마다 위도·경도를 거꾸로 계산해 사진에서 색을 읽는다 ───── */
+const FS = `#version 300 es
+precision highp float;
+uniform vec2 uC; uniform float uR, uLon, uH, uPx; uniform vec2 uLat, uHd; uniform sampler2D uT; out vec4 o;
+const float PI = 3.14159265359;
+vec3 tex(vec2 uv, float lod){
+  if(lod > 0.) return textureLod(uT, uv, lod).rgb;
+  vec2 sz = vec2(uH*2., uH), st = uv*sz - .5, i = floor(st), f = st - i;   // 크게 볼 때 네모 칸이 안 보이게 부드럽게(bicubic)
+  vec2 w0 = (1.-f)*(1.-f)*(1.-f)/6., w1 = (4.-6.*f*f+3.*f*f*f)/6., w3 = f*f*f/6., w2 = 1.-w0-w1-w3;
+  vec2 g0 = w0+w1, g1 = w2+w3, h0 = (i-.5+w1/g0)/sz, h1 = (i+1.5+w3/g1)/sz;
+  vec3 soft = g0.y*(g0.x*textureLod(uT,h0,0.).rgb + g1.x*textureLod(uT,vec2(h1.x,h0.y),0.).rgb)
+            + g1.y*(g0.x*textureLod(uT,vec2(h0.x,h1.y),0.).rgb + g1.x*textureLod(uT,h1,0.).rgb);
+  return mix(textureLod(uT,uv,0.).rgb, soft, clamp(-lod,0.,1.));
+}
+void main(){
+  vec2 p = (gl_FragCoord.xy - uC)/uR; float r = length(p);
+  float d = max(r-1., 0.)/.13; float glow = r < 1.13 ? .75*(1.-d)*(1.-d) : 0.;
+  vec4 air = vec4(vec3(.42,.74,1.)*glow, glow);
+  if(r >= 1.){ o = air; return; }
+  float z = sqrt(1.-r*r);
+  vec2 q = vec2(p.x*uHd.x + p.y*uHd.y, -p.x*uHd.y + p.y*uHd.x);
+  float lat = asin(clamp(q.y*uLat.x + z*uLat.y, -1., 1.)), lon = uLon + atan(q.x, z*uLat.x - q.y*uLat.y);
+  vec3 c = tex(vec2(lon/(2.*PI)+.5, .5-lat/PI), log2(uH/(PI*uR)) - .35*log2(max(z,.05)) - .3);
+  float sun = dot(vec3(p, z), normalize(vec3(-.45,.5,.95)));
+  c *= mix(.42, 1.12, smoothstep(-.1, .85, sun));
+  c = mix(c, vec3(.5,.78,1.), .7*pow(1.-z, 3.));
+  o = mix(air, vec4(min(c,1.),1.), smoothstep(0., 1.5*uPx, 1.-r));
+}`;
+function initGL(){
+  try{
+    gl = glc.getContext('webgl2',{alpha:true,premultipliedAlpha:true,antialias:false}); if(!gl) return;
+    const sh = (t,src)=>{ const x = gl.createShader(t); gl.shaderSource(x,src); gl.compileShader(x); if(!gl.getShaderParameter(x,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+    const pr = gl.createProgram();
+    gl.attachShader(pr, sh(gl.VERTEX_SHADER,'#version 300 es\nvoid main(){ vec2 p = vec2((gl_VertexID<<1)&2, gl_VertexID&2); gl_Position = vec4(p*2.-1.,0.,1.); }'));
+    gl.attachShader(pr, sh(gl.FRAGMENT_SHADER,FS)); gl.linkProgram(pr);
+    if(!gl.getProgramParameter(pr,gl.LINK_STATUS)) throw new Error('link');
+    gl.useProgram(pr); U = {}; ['uC','uR','uLon','uH','uPx','uLat','uHd'].forEach(n=>U[n]=gl.getUniformLocation(pr,n));
+    gl.bindVertexArray(gl.createVertexArray());
+  }catch(e){ gl = null; return; }
+  if(!glc.dataset.w){ glc.dataset.w = 1;
+    glc.addEventListener('webglcontextlost', e=>{ e.preventDefault(); texH = 0; dirty = true; });   // 그동안 색칠 지도로
+    glc.addEventListener('webglcontextrestored', ()=>{ lowMem = true; initGL(); dirty = true; });
+  }
+  // 작은 사진을 먼저 보여 주고, 큰 사진은 기기 메모리에 맞는 크기로 바꾼다
+  const mem = navigator.deviceMemory || 8, max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  const want = Math.min(max, lowMem || mem<=2 ? 4096 : mem<=4 ? 6144 : 8192);
+  photo('earth/earth-2k.webp',2048).then(()=>photo('earth/earth-8k.webp',want)).catch(()=>{});
+}
+let lowMem = false;
+async function photo(url, w){
+  const r = await fetch(url); if(!r.ok) throw new Error('photo');
+  const blob = await r.blob(), h = w/2; let im;
+  try{ im = await createImageBitmap(blob,{resizeWidth:w,resizeHeight:h,resizeQuality:'high'}); }
+  catch(e){ im = await createImageBitmap(blob); if(im.width>w){ const k = document.createElement('canvas'); k.width = w; k.height = h; k.getContext('2d').drawImage(im,0,0,w,h); im.close(); im = k; } }
+  if(gl.isContextLost()) return;
+  const old = gl.getParameter(gl.TEXTURE_BINDING_2D);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  if(old) gl.deleteTexture(old);
+  texH = im.height; if(im.close) im.close(); dirty = true; kick();
+}
+const satOn = ()=>sat && gl && texH>0;
+function drawPhoto(v){
+  gl.viewport(0,0,glc.width,glc.height); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(U.uC, v.cx*dpr, glc.height-v.cy*dpr); gl.uniform1f(U.uR, v.R*dpr); gl.uniform1f(U.uPx, 1/(v.R*dpr));
+  gl.uniform1f(U.uLon, ((lon0+Math.PI)%TAU+TAU)%TAU-Math.PI); gl.uniform1f(U.uH, texH);
+  gl.uniform2f(U.uLat, v.cp0, v.sp0); gl.uniform2f(U.uHd, v.ch, v.sh);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+}
+function drawSky(k){
+  const bg = k.createLinearGradient(0,0,0,H); bg.addColorStop(0,'#02040f'); bg.addColorStop(1,'#0a1333');
+  k.fillStyle = bg; k.fillRect(0,0,W,H);
+  for(const s of stars){ k.globalAlpha = s[3]; k.fillStyle = '#fff'; k.beginPath(); k.arc(s[0]*W, s[1]*H, s[2]*.8, 0, TAU); k.fill(); }
+  k.globalAlpha = 1;
+}
+
 /* ───── 그리기 ───── */
+// 화면에 보일 수 있는 땅 조각인지
+function seen(v, q){
+  const dot = q.vx*v.cp0*v.c0 + q.vy*v.cp0*v.s0 + q.vz*v.sp0, far = Math.asin(Math.min(1, Math.hypot(W,H)/2/v.R));
+  return Math.acos(clamp(dot,-1,1)) < q.rad + far + .01;
+}
+const lod = (v,q)=>q.far && v.R*D2R<16 ? q.far : q;
+function drawBorders(v, list){   // 선만: 뒤쪽·날짜변경선 자른 자리는 긋지 않는다
+  const {R,cx,cy,s0,c0,sp0,cp0,sh,ch} = v; g.beginPath();
+  for(const o of list) for(const q0 of o.polys){
+    if(!seen(v,q0) || q0.rad*R<1.2) continue;
+    const q = lod(v,q0), n = q.n; let pen = false, pc = 0;
+    for(let k=0;k<=n;k++){ const i = k===n?0:k;
+      const sd = q.sLo[i]*c0 - q.cLo[i]*s0, cd = q.cLo[i]*c0 + q.sLo[i]*s0;
+      if(sp0*q.sLa[i] + cp0*q.cLa[i]*cd < 0){ pen = false; pc = 0; continue; }
+      const x = q.cLa[i]*sd, y = cp0*q.sLa[i] - sp0*q.cLa[i]*cd, X = cx + R*(x*ch - y*sh), Y = cy - R*(x*sh + y*ch);
+      if(pen && !(pc && q.cut[i])) g.lineTo(X,Y); else g.moveTo(X,Y);
+      pen = true; pc = q.cut[i];
+    }
+  }
+}
 function drawCountry(v, o, fill, stroke, lw){
   const {R,cx,cy,s0,c0,sp0,cp0,sh,ch} = v;
   g.beginPath(); let any = false;
-  for(const q of o.polys){
-    const dot = q.vx*cp0*c0 + q.vy*cp0*s0 + q.vz*sp0;
-    if(dot < -Math.sin(Math.min(q.rad,1.5))) continue;
-    const n = q.n; let first = true, front = false;
+  for(const q0 of o.polys){
+    if(!seen(v,q0)) continue;
+    const q = lod(v,q0), n = q.n; let first = true, front = false;
     for(let i=0;i<n;i++){
       const sd = q.sLo[i]*c0 - q.cLo[i]*s0, cd = q.cLo[i]*c0 + q.sLo[i]*s0;
       let x = q.cLa[i]*sd, y = cp0*q.sLa[i] - sp0*q.cLa[i]*cd; const z = sp0*q.sLa[i] + cp0*q.cLa[i]*cd;
@@ -307,35 +441,37 @@ function drawCountry(v, o, fill, stroke, lw){
 function draw(){
   const v = view(), {R,cx,cy} = v;
   g.setTransform(dpr,0,0,dpr,0,0);
-  // 우주
-  const bg = g.createLinearGradient(0,0,0,H); bg.addColorStop(0,'#050b24'); bg.addColorStop(1,'#0e1b4d');
-  g.fillStyle = bg; g.fillRect(0,0,W,H);
-  for(const s of stars){ g.globalAlpha = s[3]; g.fillStyle = '#fff'; g.beginPath(); g.arc(s[0]*W, s[1]*H, s[2]*.8, 0, TAU); g.fill(); }
-  g.globalAlpha = 1;
+  if(hoverPt) hov = fly||vLon||vLat ? null : hit(hoverPt.x,hoverPt.y);   // 지구가 움직이면 마우스 아래 나라도 바뀐다
+  const S = satOn(); glc.style.visibility = S?'visible':'hidden'; g.clearRect(0,0,W,H);
+  if(S) drawPhoto(v); else {
   // 대기(푸른 빛)
   const at = g.createRadialGradient(cx,cy,R*.97,cx,cy,R*1.13); at.addColorStop(0,'rgba(120,200,255,.65)'); at.addColorStop(1,'rgba(120,200,255,0)');
   g.fillStyle = at; g.beginPath(); g.arc(cx,cy,R*1.13,0,TAU); g.fill();
   // 바다
   const sea = g.createRadialGradient(cx-R*.35,cy-R*.4,R*.1,cx,cy,R); sea.addColorStop(0,'#8fd3ff'); sea.addColorStop(.55,'#3f95e8'); sea.addColorStop(1,'#1d58bd');
   g.fillStyle = sea; g.beginPath(); g.arc(cx,cy,R,0,TAU); g.fill();
+  }
   g.save(); g.beginPath(); g.arc(cx,cy,R,0,TAU); g.clip();
   if(showGrid) drawGrid(v);
   // 나라
-  for(const o of countries) drawCountry(v, o, (o===shapeOf(sel&&sel[0]))?null:o.color, 'rgba(255,255,255,.9)', zoom>3?1.6:1);
-  if(hov && (!sel || hov!==sel)){ const o = shapeOf(hov[0]); if(o) drawCountry(v,o,'rgba(255,255,255,.55)',null,0); }
-  if(sel){ const o = shapeOf(sel[0]); if(o){ drawCountry(v,o,'#ff8fb8','#fff',3); } }
+  if(S){ drawBorders(v,countries); g.lineJoin = 'round'; g.lineWidth = 2.4; g.strokeStyle = 'rgba(0,0,0,.28)'; g.stroke(); g.lineWidth = 1; g.strokeStyle = 'rgba(255,255,255,.75)'; g.stroke(); }
+  else for(const o of countries) drawCountry(v, o, (o===shapeOf(sel&&sel[0]))?null:o.color, 'rgba(255,255,255,.9)', zoom>3?1.6:1);
+  if(hov && (!sel || hov!==sel)){ const o = shapeOf(hov[0]); if(o) drawCountry(v,o,S?'rgba(255,255,255,.28)':'rgba(255,255,255,.55)',null,0); }
+  if(sel){ const o = shapeOf(sel[0]); if(o && S){ drawCountry(v,o,'rgba(255,255,255,.16)',null,0); drawBorders(v,[o]); g.lineWidth = 5; g.strokeStyle = '#ff5f9a'; g.stroke(); g.lineWidth = 2; g.strokeStyle = '#fff'; g.stroke(); } else if(o) drawCountry(v,o,'#ff8fb8','#fff',3); }
   // 작은 나라 표시점
   const dots = [];
   C.forEach(c=>{ const gg = GEO[c[0]]; if(!gg || gg[2]>7) return; const p = projPt(v,gg[0]*D2R,gg[1]*D2R); if(p[2]>.05) dots.push([p,c]); });
   if(zoom>=1.6) dots.forEach(([p,c])=>{ const on = c===sel; g.beginPath(); g.arc(p[0],p[1],on?7:4.5,0,TAU); g.fillStyle = on?'#ff5f9a':'#ff9c3a'; g.fill(); g.lineWidth = 2; g.strokeStyle = '#fff'; g.stroke(); });
-  // 빛과 그림자
+  // 빛과 그림자(색칠 지도)
+  if(!S){
   const shade = g.createRadialGradient(cx-R*.3,cy-R*.35,R*.5,cx,cy,R); shade.addColorStop(0,'rgba(20,30,110,0)'); shade.addColorStop(1,'rgba(20,30,110,.5)');
   g.fillStyle = shade; g.fillRect(cx-R,cy-R,2*R,2*R);
   const hi = g.createRadialGradient(cx-R*.4,cy-R*.45,0,cx-R*.4,cy-R*.45,R*.4); hi.addColorStop(0,'rgba(255,255,255,.35)'); hi.addColorStop(1,'rgba(255,255,255,0)');
   g.fillStyle = hi; g.fillRect(cx-R,cy-R,2*R,2*R);
+  }
   g.restore();
   if(showNames) drawLabels(v);
-  if(hov && hoverPt) tip(hov[1], hoverPt.x+14, hoverPt.y+18);
+  if(hov && hov!==sel && hoverPt) tip(hov[1], hoverPt.x+14, hoverPt.y+18);
   // 나침반
   const nd = ov.querySelector('#g3needle'); if(nd) nd.style.transform = 'rotate('+(-hd)+'rad)';
 }
@@ -349,12 +485,25 @@ function label(txt, x, y, fs, fill, stroke){
   g.font = '400 '+fs+'px Jua, "Gowun Dodum", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.lineWidth = Math.max(3,fs*.28); g.lineJoin = 'round'; g.strokeStyle = stroke; g.strokeText(txt,x,y); g.fillStyle = fill; g.fillText(txt,x,y);
 }
+// 그 자리가 땅인지(이름이 남의 나라 위에 놓이지 않게)
+function landAt(x,y){
+  const ll = unproject(x,y); if(!ll) return false; const lon = ((ll[1]+Math.PI)%TAU+TAU)%TAU-Math.PI;
+  return countries.some(o=>o.polys.some(q=>inPoly(q,lon,ll[0])));
+}
+// 고른 나라에서 가장 큰 땅의 화면 네모(이름을 바로 옆에 붙이려고)
+function selBox(v,c){
+  const o = shapeOf(c[0]); if(!o || !o.polys.length) return null;
+  const q = o.polys.reduce((m,x)=>x.rad>m.rad?x:m); let b = [1e9,1e9,-1e9,-1e9];
+  for(let i=0;i<q.n;i+=q.n>400?4:1){ const p = projPt(v,q.la[i],q.lo[i]); if(p[2]<0) continue; b = [Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])]; }
+  return b[0]<1e9 ? b : null;
+}
 function drawLabels(v){
+  const S = satOn(), dark = 'rgba(8,16,40,.85)';
   // 대륙·바다 이름(멀리서 볼 때)
-  const a = clamp((1.9-zoom)/0.6, 0, 1);
-  if(a>0){ g.globalAlpha = a; for(const [t,la,lo,k] of NAMES){ const p = projPt(v,la*D2R,lo*D2R); if(p[2]<.2) continue; if(k==='c') label(t,p[0],p[1],clamp(base*zoom*.085,15,30),'#2f7a54','rgba(255,255,255,.95)'); else label(t,p[0],p[1],clamp(base*zoom*.07,13,24),'#e6f4ff','rgba(20,70,150,.85)'); } g.globalAlpha = 1; }
+  const boxes = [], a = clamp((1.9-zoom)/0.6, 0, 1);
+  if(a>0){ g.globalAlpha = a; for(const [t,la,lo,k] of NAMES){ const p = projPt(v,la*D2R,lo*D2R); if(p[2]<.2) continue; if(a>.3){ const f = clamp(base*zoom*.085,15,30); boxes.push([p[0]-t.length*f*.55,p[1]-f*.65,t.length*f*1.1,f*1.3]); } if(k==='c') label(t,p[0],p[1],clamp(base*zoom*.085,15,30),S?'#ffe9a8':'#2f7a54',S?dark:'rgba(255,255,255,.95)'); else label(t,p[0],p[1],clamp(base*zoom*.07,13,24),'#e6f4ff','rgba(20,70,150,.85)'); } g.globalAlpha = 1; }
   // 나라 이름(크기에 맞춰 겹치지 않게)
-  const boxes = [], list = [];
+  const list = [];
   C.forEach(c=>{ const gg = GEO[c[0]]; if(!gg) return; const p = projPt(v,gg[0]*D2R,gg[1]*D2R); if(p[2]<.12) return; list.push([c,gg,p]); });
   list.sort((x,y)=>(y[0]===sel)-(x[0]===sel) || y[1][2]-x[1][2]);
   for(const [c,gg,p] of list){
@@ -362,10 +511,21 @@ function drawLabels(v){
     if(!isSel && apparent<40) continue;
     if(p[0]<-40||p[0]>W+40||p[1]<-20||p[1]>H+20) continue;
     const fs = clamp(apparent/ (c[1].length+1.5), 12, 22)+(isSel?3:0), w = c[1].length*fs*1.05+8, h = fs*1.3;
-    const r = [p[0]-w/2,p[1]-h/2,w,h];
+    let lx = p[0], ly = p[1];
+    if(isSel){ let b = selBox(v,c); if(!b || b[2]<0 || b[0]>W || b[3]<0 || b[1]>H) b = [p[0]-8,p[1]-8,p[0]+8,p[1]+8]; { lx = (b[0]+b[2])/2; ly = (b[1]+b[3])/2; if(b[3]-b[1]<110 || b[2]-b[0]<w){ const rx = b[2]+w/2+6, lf = b[0]-w/2-6; lx = rx+w/2>W-60 || (landAt(rx,ly) && !landAt(lf,ly) && lf-w/2>60) ? lf : rx; } } }   // 작은 나라는 이름을 바로 옆에
+    const r = [lx-w/2,ly-h/2,w,h];
     if(!isSel && boxes.some(b=>r[0]<b[0]+b[2]&&r[0]+r[2]>b[0]&&r[1]<b[1]+b[3]&&r[1]+r[3]>b[1])) continue;
     boxes.push(r);
-    label(c[1],p[0],isSel?p[1]-apparent*.55-fs*.6:p[1],fs,isSel?'#d6246e':'#3b2a5c','rgba(255,255,255,.95)');   // 고른 나라는 모양을 가리지 않게 위쪽에
+    label(c[1],lx,ly,fs,S?(isSel?'#ffe45c':'#fff'):(isSel?'#d6246e':'#3b2a5c'),S?dark:'rgba(255,255,255,.95)');
+  }
+  if(S && zoom>=1.3) for(const [t,la,lo] of LANDFORMS){
+    const p = projPt(v,la*D2R,lo*D2R); if(p[2]<.35) continue;
+    const peak = /[가-힣]산$/.test(t); const isle = /도$/.test(t); if(peak && zoom<3.2 || isle && zoom<6) continue;
+    const fs = 13, w = (t.length+1.5)*fs, y = t==='독도'?p[1]+13:peak||isle?p[1]-12:p[1], r = [p[0]-w/2,y-9,w,18];
+    if(boxes.some(b=>r[0]<b[0]+b[2]&&r[0]+r[2]>b[0]&&r[1]<b[1]+b[3]&&r[1]+r[3]>b[1])) continue;
+    boxes.push(r); if(peak){ g.fillStyle = '#ffd9a0'; g.strokeStyle = dark; g.lineWidth = 2; g.beginPath(); g.moveTo(p[0],p[1]-4); g.lineTo(p[0]+5,p[1]+4); g.lineTo(p[0]-5,p[1]+4); g.closePath(); g.stroke(); g.fill(); }
+    if(isle){ g.fillStyle = '#fff'; g.beginPath(); g.arc(p[0],p[1],2.5,0,TAU); g.fill(); }
+    label(t,p[0],y,fs,'#ffd9a0',dark);
   }
 }
 function tip(txt,x,y){

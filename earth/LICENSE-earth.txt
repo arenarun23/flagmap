@@ -1,0 +1,6 @@
+earth-2k.webp, earth-8k.webp
+  - 위성사진: NASA Earth Observatory, Blue Marble Next Generation (2004-07, topography & bathymetry) - 공개 자료(출처 표시 권장)
+  - 땅·바다 높이 음영: NOAA NCEI, ETOPO 2022 60 Arc-Second Global Relief Model - 공개 자료
+  - 두 자료를 합쳐 밝기·색·음영을 조정함
+borders.json
+  - Natural Earth 1:50m Admin 0 Countries - 퍼블릭 도메인. {q:1도당 칸 수, p:{ISO3:[[경도,위도,차이…]]}}
