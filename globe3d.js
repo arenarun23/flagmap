@@ -505,10 +505,11 @@ function drawLabels(v){
   // 나라 이름(크기에 맞춰 겹치지 않게)
   const list = [];
   C.forEach(c=>{ const gg = GEO[c[0]]; if(!gg) return; const p = projPt(v,gg[0]*D2R,gg[1]*D2R); if(p[2]<.12) return; list.push([c,gg,p]); });
-  list.sort((x,y)=>(y[0]===sel)-(x[0]===sel) || y[1][2]-x[1][2]);
+  list.sort((x,y)=>(y[0]===sel)-(x[0]===sel) || (y[0][0]==='kr')-(x[0][0]==='kr') ||   // 우리나라 이름은 늘 먼저
+    y[1][2]-x[1][2]);
   for(const [c,gg,p] of list){
     const apparent = Math.max(gg[2],5)*D2R*v.R*.9, isSel = c===sel;
-    if(!isSel && apparent<40) continue;
+    if(!isSel && c[0]!=='kr' && apparent<40) continue;
     if(p[0]<-40||p[0]>W+40||p[1]<-20||p[1]>H+20) continue;
     const fs = clamp(apparent/ (c[1].length+1.5), 12, 22)+(isSel?3:0), w = c[1].length*fs*1.05+8, h = fs*1.3;
     let lx = p[0], ly = p[1];
