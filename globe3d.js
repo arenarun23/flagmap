@@ -13,6 +13,9 @@ let open = false, dirty = true, raf = 0, lastT = 0;
 let fly = null, vLon = 0, vLat = 0;
 let sat = true, gl = null, glc = null, sky = null, U = null, texH = 0;   // 위성사진 보기(texH>0 이면 준비됨)
 const MAXZ = 18;
+let tilt = 0, HT = null;               // 기울기(라디안), 땅 높이표(2048×1024)
+const FOV = 1.6, RELIEF = .027;         // 카메라 화각, 산을 부풀리는 정도(지구 반지름=1)
+const maxTilt = z=>clamp(35+(z-1)*16,20,66)*D2R;   // 멀리서는 조금만, 가까이서는 많이
 const stars = Array.from({length:150}, (_,i)=>{ const r = (n)=>{ const x = Math.sin(i*127.1+n*311.7)*43758.5453; return x-Math.floor(x); }; return [r(1),r(2),r(3)*1.4+.4,r(4)*.6+.35]; });
 const PAL = ['#ffe08a','#ffc59a','#b9ec9a','#d9c8ff','#ffc2dc','#a8ebd4','#f6ee8c','#ffb7a8'];
 const NAMES = [
@@ -119,7 +122,7 @@ function ui(){
   ov.innerHTML = `<canvas id="g3sky"></canvas><canvas id="g3gl"></canvas><canvas id="g3c"></canvas>
 <div class="g3-title">🌍 우리 지구</div>
 <button class="g3-b g3-x" id="g3x" title="닫기" aria-label="닫기">✖</button>
-<div class="g3-hint" id="g3hint">👆 끌어서 돌려요 · 두 손가락으로 벌리면 커져요 · 나라를 눌러 보세요</div>
+<div class="g3-hint" id="g3hint">👆 끌어서 돌려요 · 벌리면 커져요 · 두 손가락을 위로 밀면 기울어져요</div>
 <div class="g3-col g3-l">
   <button class="g3-b on" id="g3sat" title="위성사진 / 색칠 지도" aria-label="위성사진과 색칠 지도 바꾸기">🛰️</button>
   <button class="g3-b" id="g3find" title="나라 찾기" aria-label="나라 찾기">🔍</button>
@@ -133,18 +136,20 @@ function ui(){
   <button class="g3-b g3-compass" id="g3north" title="북쪽이 위로" aria-label="북쪽이 위로"><svg viewBox="0 0 40 40" id="g3needle"><circle cx="20" cy="20" r="17" fill="#fff" stroke="#b9a8e6" stroke-width="2"/><path d="M20 5 L25 21 L20 18 L15 21Z" fill="#ff5f9a"/><path d="M20 35 L25 21 L20 24 L15 21Z" fill="#9aa5c4"/><text x="20" y="15.5" font-size="7" text-anchor="middle" fill="#fff" font-weight="700">N</text></svg></button>
   <button class="g3-b" id="g3in" title="크게" aria-label="크게">➕</button>
   <button class="g3-b" id="g3out" title="작게" aria-label="작게">➖</button>
+  <button class="g3-b" id="g3tilt" title="기울여 보기" aria-label="기울여 보기">⛰️</button>
 </div>
 <div class="g3-card" id="g3card"><img id="g3flag" alt=""><div class="g3-nm"><b id="g3ko"></b><span id="g3en"></span></div><div class="g3-em" id="g3em"></div><button class="g3-b" id="g3say" title="이름 듣기" aria-label="이름 듣기" style="border-radius:50%">🔊</button><button class="g3-go" id="g3go">📖 자세히</button></div>
 <div class="g3-find" id="g3fp"><div class="g3-fh"><input id="g3q" placeholder="나라 이름을 써 보세요" autocomplete="off"><button class="g3-b" id="g3fx" aria-label="닫기">✖</button></div><div class="g3-fg" id="g3fg"></div></div>`;
   document.body.appendChild(ov);
   cv = ov.querySelector('#g3c'); g = cv.getContext('2d'); glc = ov.querySelector('#g3gl'); sky = ov.querySelector('#g3sky');
-  initGL(); loadBorders(); if(!gl) ov.querySelector('#g3sat').style.display = 'none';
+  initGL(); loadBorders(); if(!gl) ['g3sat','g3tilt'].forEach(i=>ov.querySelector('#'+i).style.display = 'none');
   const $$ = id => ov.querySelector('#'+id);
 
   $$('g3x').onclick = close;
   $$('g3in').onclick = ()=>zoomTo(zoom*1.6);
   $$('g3out').onclick = ()=>zoomTo(zoom/1.6);
-  $$('g3north').onclick = ()=>flyTo(lat0, lon0, zoom, 0, 500);
+  $$('g3north').onclick = ()=>flyTo(lat0, lon0, zoom, 0, 500, 0);
+  $$('g3tilt').onclick = ()=>{ if(tilt>.1 && !(fly && fly.dt<0)) flyTo(lat0, lon0, zoom, hd, 700, 0); else flyTo(lat0, lon0, Math.max(zoom,3.2), hd, 1100, 58*D2R); };
   const tog = (id, get, set)=>{ $$(id).onclick = e=>{ set(!get()); e.currentTarget.classList.toggle('on', get()); dirty = true; }; };
   tog('g3sat', ()=>sat, v=>sat=v);
   tog('g3names', ()=>showNames, v=>showNames=v);
@@ -162,8 +167,8 @@ function ui(){
   cv.addEventListener('pointerdown', e=>{
     cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId,{x:e.clientX,y:e.clientY});
     stopAuto(); fly = null; vLon = vLat = 0;
-    if(ptr.size===1){ down = {x:e.clientX,y:e.clientY,t:performance.now(),moved:0,lx:e.clientX,ly:e.clientY,lt:performance.now()}; cv.classList.add('drag'); }
-    else if(ptr.size===2){ const [a,b] = [...ptr.values()]; pinch = {d:Math.hypot(a.x-b.x,a.y-b.y), a:Math.atan2(b.y-a.y,b.x-a.x)}; if(down) down.moved = 99; }
+    if(ptr.size===1){ down = {x:e.clientX,y:e.clientY,t:performance.now(),moved:0,lx:e.clientX,ly:e.clientY,lt:performance.now(), orbit:e.button===2||e.shiftKey||e.ctrlKey}; cv.classList.add('drag'); }
+    else if(ptr.size===2){ const [a,b] = [...ptr.values()]; pinch = {d:Math.hypot(a.x-b.x,a.y-b.y), a:Math.atan2(b.y-a.y,b.x-a.x), y:(a.y+b.y)/2, mode:''}; pinch.d0 = pinch.d; pinch.a0 = pinch.a; pinch.y0 = pinch.y; if(down) down.moved = 99; }
   });
   cv.addEventListener('pointermove', e=>{
     const p = ptr.get(e.pointerId);
@@ -171,15 +176,20 @@ function ui(){
     p.x = e.clientX; p.y = e.clientY;
     if(ptr.size===2 && pinch){
       const [a,b] = [...ptr.values()]; const d = Math.hypot(a.x-b.x,a.y-b.y), an = Math.atan2(b.y-a.y,b.x-a.x);
-      if(pinch.d>0) zoom = clamp(zoom*d/pinch.d, .8, MAXZ);
-      let da = an-pinch.a; if(da>Math.PI) da-=TAU; if(da<-Math.PI) da+=TAU; hd -= da;
-      pinch.d = d; pinch.a = an; dirty = true; return;
+      const y = (a.y+b.y)/2, turn = x=>((x+Math.PI)%TAU+TAU)%TAU-Math.PI;
+      // 두 손가락: 같이 위아래로 밀면 기울이기, 벌리거나 비틀면 확대·방향(먼저 뚜렷해진 쪽으로 정한다)
+      if(!pinch.mode){ if(Math.abs(d-pinch.d0)>16 || Math.abs(turn(an-pinch.a0))*d/2>22) pinch.mode = 'zoom'; else if(gl && Math.abs(y-pinch.y0)>16) pinch.mode = 'tilt'; }
+      if(pinch.mode==='zoom'){ if(pinch.d>0) zoom = clamp(zoom*d/pinch.d, .8, MAXZ); hd -= turn(an-pinch.a); }
+      else if(pinch.mode==='tilt') tilt = clamp(Math.min(tilt,maxTilt(zoom)) - (y-pinch.y)*.007, 0, maxTilt(zoom));
+      pinch.d = d; pinch.a = an; pinch.y = y; dirty = true; return;
     }
     if(!down) return;
     const dx = e.clientX-down.lx, dy = e.clientY-down.ly, now = performance.now(), dt = Math.max(1, now-down.lt);
     down.moved += Math.abs(dx)+Math.abs(dy);
-    if(down.moved>8){
-      const R = base*zoom, sx = dx, sy = -dy, ch = Math.cos(hd), sh = Math.sin(hd);
+    if(down.moved>8 && down.orbit){   // 마우스 오른쪽 단추(또는 Shift): 방향·기울기
+      hd += dx*.006; if(gl) tilt = clamp(Math.min(tilt,maxTilt(zoom)) - dy*.007, 0, maxTilt(zoom)); down.lx = e.clientX; down.ly = e.clientY; dirty = true;
+    } else if(down.moved>8){
+      const R = base*zoom, sx = dx, sy = -dy/Math.max(.4,Math.cos(Math.min(tilt,maxTilt(zoom)))), ch = Math.cos(hd), sh = Math.sin(hd);
       const ux = sx*ch + sy*sh, uy = -sx*sh + sy*ch;
       const dl = -ux/R/Math.max(.25,Math.cos(lat0)), dp = -uy/R;
       lon0 += dl; lat0 = clamp(lat0+dp, -1.48, 1.48);
@@ -200,6 +210,7 @@ function ui(){
     } else if(ptr.size===1){ const r = [...ptr.values()][0]; down = {x:r.x,y:r.y,t:performance.now(),moved:99,lx:r.x,ly:r.y,lt:performance.now()}; }
   };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  cv.addEventListener('contextmenu', e=>e.preventDefault());
   cv.addEventListener('pointerleave', e=>{ if(e.pointerType==='mouse'){ hov = null; hoverPt = null; cv.classList.remove('hand'); dirty = true; } });
   cv.addEventListener('wheel', e=>{ e.preventDefault(); stopAuto(); zoom = clamp(zoom*Math.exp(-e.deltaY*(e.deltaMode?0.05:0.0016)), .8, MAXZ); dirty = true; }, {passive:false});
   addEventListener('keydown', e=>{
@@ -219,7 +230,7 @@ function resize(){
   dpr = Math.min(2, window.devicePixelRatio||1);
   W = ov.clientWidth; H = ov.clientHeight; if(!W||!H) return;
   cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr);
-  base = Math.min(W,H)*0.44; dirty = true;
+  base = Math.min(W,H)*0.54; dirty = true;
   glc.width = sky.width = cv.width; glc.height = sky.height = cv.height;
   g.setTransform(dpr,0,0,dpr,0,0); const k = sky.getContext('2d'); k.setTransform(dpr,0,0,dpr,0,0); drawSky(k); kick();
 }
@@ -239,11 +250,12 @@ function fillFind(q){
 
 /* ───── 움직임 ───── */
 function zoomTo(z){ stopAuto(); flyTo(lat0, lon0, clamp(z,.8,MAXZ), hd, 260); }
-function flyTo(lat, lon, z, h, ms){
+function flyTo(lat, lon, z, h, ms, t){
+  const t1 = t===undefined ? tilt : t;
   stopAuto();
   let dl = lon-lon0; dl = ((dl+Math.PI)%TAU+TAU)%TAU-Math.PI;
   let dh = h-hd; dh = ((dh+Math.PI)%TAU+TAU)%TAU-Math.PI;
-  fly = {t0:performance.now(), ms, lon:lon0, dl, lat:lat0, dp:clamp(lat,-1.48,1.48)-lat0, lz:Math.log(zoom), dz:Math.log(z)-Math.log(zoom), h:hd, dh};
+  fly = {t0:performance.now(), ms, lon:lon0, dl, lat:lat0, dp:clamp(lat,-1.48,1.48)-lat0, lz:Math.log(zoom), dz:Math.log(z)-Math.log(zoom), h:hd, dh, t:tilt, dt:t1-tilt};
   dirty = true; kick();
 }
 function targetZoom(c){
@@ -286,21 +298,47 @@ function tapAt(x,y){
 }
 
 /* ───── 투영 ───── */
-function view(){ return {R:base*zoom, cx:W/2, cy:H/2, s0:Math.sin(lon0), c0:Math.cos(lon0), sp0:Math.sin(lat0), cp0:Math.cos(lat0), sh:Math.sin(hd), ch:Math.cos(hd)}; }
-function projPt(v, lat, lon){   // → [화면x, 화면y, 앞쪽이면 양수]
-  const sl = Math.sin(lon), cl = Math.cos(lon), sp = Math.sin(lat), cp = Math.cos(lat);
-  const sd = sl*v.c0 - cl*v.s0, cd = cl*v.c0 + sl*v.s0;
-  const x = cp*sd, y = v.cp0*sp - v.sp0*cp*cd, z = v.sp0*sp + v.cp0*cp*cd;
-  return [v.cx + v.R*(x*v.ch - y*v.sh), v.cy - v.R*(x*v.sh + y*v.ch), z];
+// 화면 가운데 땅(P)을 바라보는 카메라. 축: X 오른쪽, Y 화면 위쪽(북), Z 하늘. d = P 까지 거리, t = 기울기
+function view(){
+  const R = base*zoom, f = FOV*Math.min(W,H), d = f/R, ok = glOk(), t = ok ? Math.min(tilt,maxTilt(zoom)) : 0, st = Math.sin(t), ct = Math.cos(t);
+  const Cy = -d*st, Cz = 1+d*ct, D = Math.hypot(Cy,Cz), x = clamp(t/.3,0,1);
+  return {R, f, d, t, st, ct, Cy, Cz, D, near:d*.04, rel:HT && ok && satOn() ? RELIEF*x*x*(3-2*x) : 0, disc:f/Math.sqrt(D*D-1),
+    cx:W/2, cy:H/2, s0:Math.sin(lon0), c0:Math.cos(lon0), sp0:Math.sin(lat0), cp0:Math.cos(lat0), sh:Math.sin(hd), ch:Math.cos(hd)};
+}
+let NX=0,NY=0,NZ=0, VX=0,VU=0,VD=0, FRONT=0;   // put() 결과: 구 위 방향, 카메라 기준 좌표(오른쪽·위·깊이), 앞면이면 양수
+function cam(v,x,y,z,k){ const Y = y*k, q = z*k-1; VX = x*k; VU = Y*v.ct + q*v.st; VD = v.d + Y*v.st - q*v.ct; }
+function put(v,sLo,cLo,sLa,cLa,h){
+  const sd = sLo*v.c0 - cLo*v.s0, cd = cLo*v.c0 + sLo*v.s0, x = cLa*sd, y = v.cp0*sLa - v.sp0*cLa*cd;
+  NZ = v.sp0*sLa + v.cp0*cLa*cd; NX = x*v.ch - y*v.sh; NY = x*v.sh + y*v.ch;
+  FRONT = NY*v.Cy + NZ*v.Cz - 1; cam(v,NX,NY,NZ,1+h);
+}
+function hAt(lat, lon){   // 땅 높이 0~1
+  if(!HT) return 0;
+  const x = ((lon/TAU+.5)%1+1)%1*2048-.5, y = clamp((.5-lat/Math.PI)*1024-.5,0,1022.99), i = Math.floor(x), j = Math.floor(y), u = x-i, w = y-j, a = i&2047, b = (i+1)&2047, o = j*2048;
+  return ((HT[o+a]*(1-u)+HT[o+b]*u)*(1-w) + (HT[o+2048+a]*(1-u)+HT[o+2048+b]*u)*w)/255;
+}
+function heights(q){ if(!q.h && HT){ q.h = new Float32Array(q.n); for(let i=0;i<q.n;i++) q.h[i] = hAt(q.la[i],q.lo[i]); } return q.h; }
+function projPt(v, lat, lon){   // → [화면x, 화면y, 앞쪽이면 양수(가운데 1, 가장자리 0)]
+  put(v, Math.sin(lon), Math.cos(lon), Math.sin(lat), Math.cos(lat), v.rel ? v.rel*hAt(lat,lon) : 0);
+  if(VD<v.near) return [0,0,-1,0];
+  return [v.cx + v.f*VX/VD, v.cy - v.f*VU/VD, FRONT/(v.D-1), v.d/VD];   // 마지막은 가운데와 견준 크기(멀면 작다)
 }
 function unproject(px,py){
-  const v = view(); let x = (px-v.cx)/v.R, y = (v.cy-py)/v.R;
-  const ux = x*v.ch + y*v.sh, uy = -x*v.sh + y*v.ch; x = ux; y = uy;
-  const r2 = x*x+y*y; if(r2>1) return null;
-  const z = Math.sqrt(1-r2);
-  const lat = Math.asin(clamp(y*v.cp0 + z*v.sp0, -1, 1));
-  const lon = lon0 + Math.atan2(x, z*v.cp0 - y*v.sp0);
-  return [lat, lon];
+  const v = view(), a = (px-v.cx)/v.f, b = (v.cy-py)/v.f, dx = a, dy = b*v.ct+v.st, dz = b*v.st-v.ct;
+  const A = dx*dx+dy*dy+dz*dz, B = v.Cy*dy+v.Cz*dz;
+  const enter = r=>{ const q = B*B - A*(v.D*v.D-r*r); return q<0 || B>0 ? -1 : (-B-Math.sqrt(q))/A; };   // 반지름 r 인 구에 닿는 거리
+  const at = t=>{ const Y0 = v.Cy+dy*t, Z0 = v.Cz+dz*t, X0 = dx*t, r = Math.hypot(X0,Y0,Z0), X = X0/r, Y = Y0/r, z = Z0/r, x = X*v.ch+Y*v.sh, y = -X*v.sh+Y*v.ch;
+    return [Math.asin(clamp(y*v.cp0 + z*v.sp0, -1, 1)), lon0 + Math.atan2(x, z*v.cp0 - y*v.sp0), r-1]; };
+  const t1 = enter(1);
+  if(!v.rel) return t1<0 ? null : at(t1).slice(0,2);
+  // 솟은 땅: 시선을 따라가며 처음 땅속으로 들어가는 곳을 찾는다
+  let lo = enter(1+v.rel), hi = t1<0 ? -B/A : t1; if(lo<0) return null;
+  const under = t=>{ const p = at(t); return p[2] <= v.rel*hAt(p[0],p[1]); };
+  const n = 48, step = (hi-lo)/n; let found = false;
+  for(let i=1;i<=n;i++){ const t = lo+step; if(under(t)){ hi = t; found = true; break; } lo = t; }
+  if(!found){ if(t1<0) return null; return at(t1).slice(0,2); }
+  for(let i=0;i<8;i++){ const m = (lo+hi)/2; if(under(m)) hi = m; else lo = m; }
+  return at(hi).slice(0,2);
 }
 function inPoly(q, lon, lat){
   if(lon<q.x0||lon>q.x1||lat<q.y0||lat>q.y1) return false;
@@ -311,6 +349,11 @@ function inPoly(q, lon, lat){
   return ins;
 }
 function hit(px,py){
+  if(zoom>=1.6){   // 작은 나라 표시점을 바로 눌렀으면 그 나라
+    const v = view(); let best = null, bd = 9;
+    C.forEach(c=>{ const gg = GEO[c[0]]; if(!gg || gg[2]>7) return; const p = projPt(v,gg[0]*D2R,gg[1]*D2R); if(p[2]<=.05) return; const d = Math.hypot(p[0]-px,p[1]-py); if(d<bd){ bd = d; best = c; } });
+    if(best) return best;
+  }
   const ll = unproject(px,py); if(!ll) return null;
   let [lat,lon] = ll; lon = ((lon+Math.PI)%TAU+TAU)%TAU-Math.PI;
   for(const o of countries){ if(!o.c) continue; for(const q of o.polys) if(inPoly(q,lon,lat)) return o.c; }
@@ -321,10 +364,19 @@ function hit(px,py){
 }
 
 /* ───── 위성사진(WebGL2): 화면 점마다 위도·경도를 거꾸로 계산해 사진에서 색을 읽는다 ───── */
-const FS = `#version 300 es
-precision highp float;
-uniform vec2 uC; uniform float uR, uLon, uH, uPx; uniform vec2 uLat, uHd; uniform sampler2D uT; out vec4 o;
+const GLSL = `#version 300 es
+precision highp float; precision highp int;
+uniform vec2 uC, uLat, uHd, uTilt, uVP; uniform float uD, uF, uLon, uH, uSat;
 const float PI = 3.14159265359;
+vec3 camPos(){ return vec3(0., -uD*uTilt.x, 1.+uD*uTilt.y); }
+vec3 rayAt(vec2 px){ vec2 p = (px-uC)/uF; return vec3(p.x, p.y*uTilt.y+uTilt.x, p.y*uTilt.x-uTilt.y); }
+vec2 uvOf(vec3 n){
+  vec2 q = vec2(n.x*uHd.x + n.y*uHd.y, -n.x*uHd.y + n.y*uHd.x);
+  return vec2((uLon + atan(q.x, n.z*uLat.x - q.y*uLat.y))/(2.*PI)+.5, .5-asin(clamp(q.y*uLat.x + n.z*uLat.y, -1., 1.))/PI);
+}
+`;
+const SHADE = `
+uniform sampler2D uT; out vec4 o;
 vec3 tex(vec2 uv, float lod){
   if(lod > 0.) return textureLod(uT, uv, lod).rgb;
   vec2 sz = vec2(uH*2., uH), st = uv*sz - .5, i = floor(st), f = st - i;   // 크게 볼 때 네모 칸이 안 보이게 부드럽게(bicubic)
@@ -334,31 +386,58 @@ vec3 tex(vec2 uv, float lod){
             + g1.y*(g0.x*textureLod(uT,vec2(h0.x,h1.y),0.).rgb + g1.x*textureLod(uT,h1,0.).rgb);
   return mix(textureLod(uT,uv,0.).rgb, soft, clamp(-lod,0.,1.));
 }
-void main(){
-  vec2 p = (gl_FragCoord.xy - uC)/uR; float r = length(p);
-  float d = max(r-1., 0.)/.13; float glow = r < 1.13 ? .75*(1.-d)*(1.-d) : 0.;
-  vec4 air = vec4(vec3(.42,.74,1.)*glow, glow);
-  if(r >= 1.){ o = air; return; }
-  float z = sqrt(1.-r*r);
-  vec2 q = vec2(p.x*uHd.x + p.y*uHd.y, -p.x*uHd.y + p.y*uHd.x);
-  float lat = asin(clamp(q.y*uLat.x + z*uLat.y, -1., 1.)), lon = uLon + atan(q.x, z*uLat.x - q.y*uLat.y);
-  vec3 c = tex(vec2(lon/(2.*PI)+.5, .5-lat/PI), log2(uH/(PI*uR)) - .35*log2(max(z,.05)) - .3);
-  float sun = dot(vec3(p, z), normalize(vec3(-.45,.5,.95)));
+vec3 shade(vec3 n, vec3 dir, float depth){   // dir: 카메라에서 땅으로
+  float z = max(dot(n, -normalize(dir)), 0.);
+  vec3 vn = vec3(n.x, n.y*uTilt.y + n.z*uTilt.x, -n.y*uTilt.x + n.z*uTilt.y);
+  float sun = dot(vn, normalize(vec3(-.45,.5,.95)));
+  if(uSat < .5) return mix(vec3(.11,.34,.74), vec3(.5,.8,1.), smoothstep(.2,1.,sun)*.85);   // 색칠 지도의 바다
+  vec3 c = tex(uvOf(n), log2(uH*depth/(PI*uF)) - .35*log2(max(z,.05)) - .3);
   c *= mix(.42, 1.12, smoothstep(-.1, .85, sun));
   c = mix(c, vec3(.5,.78,1.), .7*pow(1.-z, 3.));
-  o = mix(air, vec4(min(c,1.),1.), smoothstep(0., 1.5*uPx, 1.-r));
+  return mix(min(c,1.), vec3(.62,.82,.98), (1.-exp(-max(depth/uD-1.2,0.)*.14))*smoothstep(0.,.5,uTilt.x));   // 먼 곳은 뿌옇게
 }`;
+const FS = GLSL + SHADE + `
+void main(){
+  vec3 v = rayAt(gl_FragCoord.xy), cp = camPos();
+  float a = dot(v,v), b = dot(cp,v), c0 = 2.*uD*uTilt.y + uD*uD, disc = b*b - a*c0;
+  float e = b < 0. ? -disc/a : c0, w = max(fwidth(e), 1e-7);           // e = (땅에서 떨어진 정도), 0보다 작으면 지구
+  float thick = .13*clamp(uD*.5, .3, 1.), k = max(sqrt(1.+max(e,0.))-1., 0.)/thick, glow = k < 1. ? .75*(1.-k)*(1.-k) : 0.;
+  vec4 air = vec4(vec3(.42,.74,1.)*glow, glow);
+  if(e >= 0. || b >= 0.){ o = air; return; }
+  float t = (-b - sqrt(max(disc,0.)))/a;
+  o = mix(air, vec4(shade(normalize(cp+t*v), v, t),1.), smoothstep(0., 1.5*w, -e));
+}`;
+const MX = 240, MY = 160;   // 솟은 땅 그물(화면 기준이라 가까운 곳이 촘촘)
+const VM = GLSL + `
+uniform sampler2D uHt; uniform float uRel; out vec3 vN; out vec3 vR; out float vD;
+void main(){
+  // 세로줄마다 지평선 높이를 구해 거기서부터 아래로 그물을 친다(지평선 쪽을 더 촘촘히)
+  float x = mix(-1.1, 1.1, float(gl_VertexID>>1)/${MX}.)*uVP.x*.5/uF, r = float(gl_InstanceID+(gl_VertexID&1))/${MY}.;
+  float m = uD+uTilt.y, k = 2.*uD*uTilt.y + uD*uD, A = uTilt.x*uTilt.x - k, B = uTilt.x*m, K = m*m - k*(1.+x*x);
+  float unit = uVP.y*.5/uF, top = min(1.05*unit, K/(B + sqrt(max(B*B-A*K,0.)))), y = mix(top, -1.4*unit, pow(r,1.5));
+  vec3 v = rayAt(vec2(x,y)*uF+uC), cp = camPos();
+  float a = dot(v,v), b = dot(cp,v), c0 = 2.*uD*uTilt.y + uD*uD, disc = b*b - a*c0;
+  float t = (-b - sqrt(max(disc,0.)))/a; vec3 n = normalize(cp+t*v); float h = 0.;
+  if(B*B >= A*K){ float foot = uVP.y*1.2/${MY}.*(.25+1.5*sqrt(r))*t/uF, z = max(dot(n,-normalize(v)), .04); h = textureLod(uHt, uvOf(n), max(0., log2(foot*2048./PI/sqrt(z)))).r; }
+  vec3 p = n*(1.+h*uRel); float q = p.z-1.;
+  vD = uD + p.y*uTilt.x - q*uTilt.y; vN = n; vR = p-cp;
+  float n0 = .04*uD, f0 = uD+2.5;
+  gl_Position = vec4(p.x*2.*uF/uVP.x, (p.y*uTilt.y+q*uTilt.x)*2.*uF/uVP.y, (f0+n0)/(f0-n0)*vD - 2.*f0*n0/(f0-n0), vD);
+}`;
+const FM = GLSL + SHADE + `
+in vec3 vN; in vec3 vR; in float vD;
+void main(){ o = vec4(shade(normalize(vN), vR, vD), 1.); }`;
+let prS = null, prM = null, hTex = null;
 function initGL(){
   try{
     gl = glc.getContext('webgl2',{alpha:true,premultipliedAlpha:true,antialias:false}); if(!gl) return;
     const sh = (t,src)=>{ const x = gl.createShader(t); gl.shaderSource(x,src); gl.compileShader(x); if(!gl.getShaderParameter(x,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
-    const pr = gl.createProgram();
-    gl.attachShader(pr, sh(gl.VERTEX_SHADER,'#version 300 es\nvoid main(){ vec2 p = vec2((gl_VertexID<<1)&2, gl_VertexID&2); gl_Position = vec4(p*2.-1.,0.,1.); }'));
-    gl.attachShader(pr, sh(gl.FRAGMENT_SHADER,FS)); gl.linkProgram(pr);
-    if(!gl.getProgramParameter(pr,gl.LINK_STATUS)) throw new Error('link');
-    gl.useProgram(pr); U = {}; ['uC','uR','uLon','uH','uPx','uLat','uHd'].forEach(n=>U[n]=gl.getUniformLocation(pr,n));
+    const make = (vs,fs)=>{ const p = gl.createProgram(); gl.attachShader(p,sh(gl.VERTEX_SHADER,vs)); gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs)); gl.linkProgram(p); if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      const u = {}; ['uC','uLat','uHd','uTilt','uVP','uD','uF','uLon','uH','uSat','uT','uHt','uRel'].forEach(n=>u[n]=gl.getUniformLocation(p,n)); gl.useProgram(p); gl.uniform1i(u.uT,0); gl.uniform1i(u.uHt,1); return {p,u}; };
+    prS = make('#version 300 es\nvoid main(){ vec2 p = vec2((gl_VertexID<<1)&2, gl_VertexID&2); gl_Position = vec4(p*2.-1.,0.,1.); }', FS);
+    prM = make(VM, FM); hTex = null;
     gl.bindVertexArray(gl.createVertexArray());
-  }catch(e){ gl = null; return; }
+  }catch(e){ console.warn('globe3d', e); gl = null; return; }
   if(!glc.dataset.w){ glc.dataset.w = 1;
     glc.addEventListener('webglcontextlost', e=>{ e.preventDefault(); texH = 0; dirty = true; });   // 그동안 색칠 지도로
     glc.addEventListener('webglcontextrestored', ()=>{ lowMem = true; initGL(); dirty = true; });
@@ -366,7 +445,20 @@ function initGL(){
   // 작은 사진을 먼저 보여 주고, 큰 사진은 기기 메모리에 맞는 크기로 바꾼다
   const mem = navigator.deviceMemory || 8, max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   const want = Math.min(max, lowMem || mem<=2 ? 4096 : mem<=4 ? 6144 : 8192);
-  photo('earth/earth-2k.webp',2048).catch(()=>{}).then(()=>photo('earth/earth-8k.webp',want)).catch(()=>{});   // 하나를 못 받아도 다른 하나로
+  photo('earth/earth-2k.webp',2048).catch(()=>{}).then(()=>loadHeight(Math.min(max,4096))).catch(()=>{}).then(()=>photo('earth/earth-8k.webp',want)).catch(()=>{});   // 하나를 못 받아도 나머지로
+}
+const glOk = ()=>!!gl && !gl.isContextLost();
+// 땅 높이(기울였을 때 산이 솟아 보이게). 못 받으면 평평한 채로 기울어진다.
+async function loadHeight(w){
+  const r = await fetch('earth/height-4k.webp'); if(!r.ok) throw new Error('height');
+  const im = await createImageBitmap(await r.blob()), k = document.createElement('canvas'); k.width = 2048; k.height = 1024;
+  const x = k.getContext('2d',{willReadFrequently:true}); x.drawImage(im,0,0,2048,1024); const px = x.getImageData(0,0,2048,1024).data, a = new Uint8Array(2048*1024);
+  for(let i=0;i<a.length;i++) a[i] = px[i*4];
+  if(gl.isContextLost()) return;
+  const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,t);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,gl.RED,gl.UNSIGNED_BYTE,w<im.width?k:im); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.activeTexture(gl.TEXTURE0); im.close(); hTex = t; HT = a; dirty = true; kick();
 }
 let lowMem = false;
 async function photo(url, w){
@@ -383,13 +475,18 @@ async function photo(url, w){
   if(old) gl.deleteTexture(old);
   texH = im.height; if(im.close) im.close(); dirty = true; kick();
 }
-const satOn = ()=>sat && gl && texH>0;
+const satOn = ()=>sat && glOk() && texH>0;
 function drawPhoto(v){
-  gl.viewport(0,0,glc.width,glc.height); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.uniform2f(U.uC, v.cx*dpr, glc.height-v.cy*dpr); gl.uniform1f(U.uR, v.R*dpr); gl.uniform1f(U.uPx, 1/(v.R*dpr));
-  gl.uniform1f(U.uLon, ((lon0+Math.PI)%TAU+TAU)%TAU-Math.PI); gl.uniform1f(U.uH, texH);
-  gl.uniform2f(U.uLat, v.cp0, v.sp0); gl.uniform2f(U.uHd, v.ch, v.sh);
-  gl.drawArrays(gl.TRIANGLES,0,3);
+  const w = glc.width, h = glc.height; gl.viewport(0,0,w,h); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  const S = satOn(), use = ({p,u})=>{ gl.useProgram(p);
+    gl.uniform2f(u.uC,w/2,h/2); gl.uniform2f(u.uVP,w,h); gl.uniform1f(u.uD,v.d); gl.uniform1f(u.uF,v.f*w/W); gl.uniform2f(u.uTilt,v.st,v.ct);
+    gl.uniform1f(u.uLon, ((lon0+Math.PI)%TAU+TAU)%TAU-Math.PI); gl.uniform1f(u.uH, texH||1); gl.uniform1f(u.uSat,S?1:0);
+    gl.uniform2f(u.uLat,v.cp0,v.sp0); gl.uniform2f(u.uHd,v.ch,v.sh); };
+  use(prS); gl.disable(gl.DEPTH_TEST); gl.drawArrays(gl.TRIANGLES,0,3);
+  if(v.rel>0 && hTex){   // 솟은 땅
+    use(prM); gl.uniform1f(prM.u.uRel,v.rel);
+    gl.enable(gl.DEPTH_TEST); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,2*(MX+1),MY);
+  }
 }
 function drawSky(k){
   const bg = k.createLinearGradient(0,0,0,H); bg.addColorStop(0,'#02040f'); bg.addColorStop(1,'#0a1333');
@@ -399,51 +496,62 @@ function drawSky(k){
 }
 
 /* ───── 그리기 ───── */
+// (x,y,z) 방향의 지평선 위 점을 카메라 좌표로. 화면 좌표를 돌려준다(카메라 뒤면 null)
+function horizon(v,x,y,z){
+  const cy = v.Cy/v.D, cz = v.Cz/v.D, k = y*cy+(z||0)*cz; let uy = y-k*cy, uz = (z||0)-k*cz; const m = Math.hypot(x,uy,uz)||1, r = Math.sqrt(1-1/(v.D*v.D));
+  cam(v, x/m*r, cy/v.D+uy/m*r, cz/v.D+uz/m*r, 1);
+  return VD>v.near ? [v.cx+v.f*VX/VD, v.cy-v.f*VU/VD] : null;
+}
 // 화면에 보일 수 있는 땅 조각인지
 function seen(v, q){
-  const dot = q.vx*v.cp0*v.c0 + q.vy*v.cp0*v.s0 + q.vz*v.sp0, far = Math.asin(Math.min(1, Math.hypot(W,H)/2/v.R));
-  return Math.acos(clamp(dot,-1,1)) < q.rad + far + .01;
+  if(v.nx===undefined){   // 카메라 바로 아래 땅과, 거기서 보이는 가장 먼 곳까지의 각도
+    const y = v.Cy/v.D, z = v.Cz/v.D, ex = y*v.sh, ny = y*v.ch, a = z*v.cp0 - ny*v.sp0;   // 동·북·위 → 지구 좌표
+    v.nx = a*v.c0 - ex*v.s0; v.ny = a*v.s0 + ex*v.c0; v.nz = z*v.sp0 + ny*v.cp0;
+    const b = Math.atan(Math.hypot(W,H)/2/v.f), k = v.D*Math.sin(b); v.far = v.t>.01 || k>=1 ? Math.acos(1/v.D) : Math.asin(k)-b;
+  }
+  return Math.acos(clamp(q.vx*v.nx+q.vy*v.ny+q.vz*v.nz,-1,1)) < q.rad + v.far + .01;
 }
 const lod = (v,q)=>q.far && v.R*D2R<16 ? q.far : q;
 function drawBorders(v, list){   // 선만: 뒤쪽·날짜변경선 자른 자리는 긋지 않는다
-  const {R,cx,cy,s0,c0,sp0,cp0,sh,ch} = v; g.beginPath();
+  g.beginPath();
   for(const o of list) for(const q0 of o.polys){
-    if(!seen(v,q0) || q0.rad*R<1.2) continue;
-    const q = lod(v,q0), n = q.n; let pen = false, pc = 0;
+    if(!seen(v,q0) || q0.rad*v.R<1.2) continue;
+    const q = lod(v,q0), n = q.n, h = v.rel ? heights(q) : null; let pen = false, pc = 0;
     for(let k=0;k<=n;k++){ const i = k===n?0:k;
-      const sd = q.sLo[i]*c0 - q.cLo[i]*s0, cd = q.cLo[i]*c0 + q.sLo[i]*s0;
-      if(sp0*q.sLa[i] + cp0*q.cLa[i]*cd < 0){ pen = false; pc = 0; continue; }
-      const x = q.cLa[i]*sd, y = cp0*q.sLa[i] - sp0*q.cLa[i]*cd, X = cx + R*(x*ch - y*sh), Y = cy - R*(x*sh + y*ch);
+      put(v,q.sLo[i],q.cLo[i],q.sLa[i],q.cLa[i],h?h[i]*v.rel:0);
+      if(FRONT<0 || VD<v.near){ pen = false; pc = 0; continue; }
+      const X = v.cx + v.f*VX/VD, Y = v.cy - v.f*VU/VD;
       if(pen && !(pc && q.cut[i])) g.lineTo(X,Y); else g.moveTo(X,Y);
       pen = true; pc = q.cut[i];
     }
   }
 }
 function drawCountry(v, o, fill, stroke, lw){
-  const {R,cx,cy,s0,c0,sp0,cp0,sh,ch} = v;
-  g.beginPath(); let any = false;
+  g.beginPath(); let any = false; const near = v.near;
   for(const q0 of o.polys){
     if(!seen(v,q0)) continue;
-    const q = lod(v,q0), n = q.n; let first = true, front = false;
-    for(let i=0;i<n;i++){
-      const sd = q.sLo[i]*c0 - q.cLo[i]*s0, cd = q.cLo[i]*c0 + q.sLo[i]*s0;
-      let x = q.cLa[i]*sd, y = cp0*q.sLa[i] - sp0*q.cLa[i]*cd; const z = sp0*q.sLa[i] + cp0*q.cLa[i]*cd;
-      if(z>=0) front = true; else { const m = Math.hypot(x,y)||1; x/=m; y/=m; }
-      const X = cx + R*(x*ch - y*sh), Y = cy - R*(x*sh + y*ch);
-      if(first){ g.moveTo(X,Y); first = false; } else g.lineTo(X,Y);
+    const q = lod(v,q0), n = q.n, h = v.rel ? heights(q) : null; let first = true, front = false, px=0,pu=0,pd=0;
+    const to = (x,u,d)=>{ const X = v.cx+v.f*x/d, Y = v.cy-v.f*u/d; if(first){ g.moveTo(X,Y); first = false; } else g.lineTo(X,Y); };
+    for(let k=0;k<=n;k++){ const i = k===n?0:k;
+      put(v,q.sLo[i],q.cLo[i],q.sLa[i],q.cLa[i],h?h[i]*v.rel:0);
+      if(FRONT>=0) front = true; else horizon(v,NX,NY,NZ);          // 뒤로 넘어간 점은 지평선에 붙인다
+      const x = VX, u = VU, d = VD;
+      if(k && (pd<near)!==(d<near)){ const t = (near-pd)/(d-pd); to(px+(x-px)*t, pu+(u-pu)*t, near); }   // 카메라 뒤쪽은 잘라 낸다
+      if(d>=near && k<n) to(x,u,d);
+      px = x; pu = u; pd = d;
     }
-    if(front){ g.closePath(); any = true; }
+    if(front && !first){ g.closePath(); any = true; }
   }
   if(!any) return;
   if(fill){ g.fillStyle = fill; g.fill(); }
   if(stroke){ g.lineWidth = lw; g.strokeStyle = stroke; g.lineJoin = 'round'; g.stroke(); }
 }
 function draw(){
-  const v = view(), {R,cx,cy} = v;
+  const v = view(), {cx,cy} = v, R = v.disc, G = glOk();   // R = 화면에 보이는 지구 반지름
   g.setTransform(dpr,0,0,dpr,0,0);
   if(hoverPt) hov = fly||vLon||vLat ? null : hit(hoverPt.x,hoverPt.y);   // 지구가 움직이면 마우스 아래 나라도 바뀐다
-  const S = satOn(); glc.style.visibility = S?'visible':'hidden'; g.clearRect(0,0,W,H);
-  if(S) drawPhoto(v); else {
+  const S = satOn(); glc.style.visibility = G?'visible':'hidden'; g.clearRect(0,0,W,H);
+  if(G) drawPhoto(v); else {
   // 대기(푸른 빛)
   const at = g.createRadialGradient(cx,cy,R*.97,cx,cy,R*1.13); at.addColorStop(0,'rgba(120,200,255,.65)'); at.addColorStop(1,'rgba(120,200,255,0)');
   g.fillStyle = at; g.beginPath(); g.arc(cx,cy,R*1.13,0,TAU); g.fill();
@@ -451,7 +559,7 @@ function draw(){
   const sea = g.createRadialGradient(cx-R*.35,cy-R*.4,R*.1,cx,cy,R); sea.addColorStop(0,'#8fd3ff'); sea.addColorStop(.55,'#3f95e8'); sea.addColorStop(1,'#1d58bd');
   g.fillStyle = sea; g.beginPath(); g.arc(cx,cy,R,0,TAU); g.fill();
   }
-  g.save(); g.beginPath(); g.arc(cx,cy,R,0,TAU); g.clip();
+  g.save(); if(!G){ g.beginPath(); g.arc(cx,cy,R,0,TAU); g.clip(); }
   if(showGrid) drawGrid(v);
   // 나라
   if(S){ drawBorders(v,countries); g.lineJoin = 'round'; g.lineWidth = 2.4; g.strokeStyle = 'rgba(0,0,0,.28)'; g.stroke(); g.lineWidth = 1; g.strokeStyle = 'rgba(255,255,255,.75)'; g.stroke(); }
@@ -463,7 +571,8 @@ function draw(){
   C.forEach(c=>{ const gg = GEO[c[0]]; if(!gg || gg[2]>7) return; const p = projPt(v,gg[0]*D2R,gg[1]*D2R); if(p[2]>.05) dots.push([p,c]); });
   if(zoom>=1.6) dots.forEach(([p,c])=>{ const on = c===sel; g.beginPath(); g.arc(p[0],p[1],on?7:4.5,0,TAU); g.fillStyle = on?'#ff5f9a':'#ff9c3a'; g.fill(); g.lineWidth = 2; g.strokeStyle = '#fff'; g.stroke(); });
   // 빛과 그림자(색칠 지도)
-  if(!S){
+  if(!S && v.t<.2){
+  g.globalAlpha = 1-v.t/.2; g.beginPath(); g.arc(cx,cy,R,0,TAU); g.clip();
   const shade = g.createRadialGradient(cx-R*.3,cy-R*.35,R*.5,cx,cy,R); shade.addColorStop(0,'rgba(20,30,110,0)'); shade.addColorStop(1,'rgba(20,30,110,.5)');
   g.fillStyle = shade; g.fillRect(cx-R,cy-R,2*R,2*R);
   const hi = g.createRadialGradient(cx-R*.4,cy-R*.45,0,cx-R*.4,cy-R*.45,R*.4); hi.addColorStop(0,'rgba(255,255,255,.35)'); hi.addColorStop(1,'rgba(255,255,255,0)');
@@ -472,7 +581,8 @@ function draw(){
   g.restore();
   if(showNames) drawLabels(v);
   if(hov && hov!==sel && hoverPt) tip(hov[1], hoverPt.x+14, hoverPt.y+18);
-  // 나침반
+  // 나침반·기울기 단추
+  ov.querySelector('#g3tilt').classList.toggle('on', tilt>.05);
   const nd = ov.querySelector('#g3needle'); if(nd) nd.style.transform = 'rotate('+(-hd)+'rad)';
 }
 function drawGrid(v){
@@ -508,12 +618,12 @@ function drawLabels(v){
   list.sort((x,y)=>(y[0]===sel)-(x[0]===sel) || (y[0][0]==='kr')-(x[0][0]==='kr') ||   // 우리나라 이름은 늘 먼저
     y[1][2]-x[1][2]);
   for(const [c,gg,p] of list){
-    const apparent = Math.max(gg[2],5)*D2R*v.R*.9, isSel = c===sel;
+    const apparent = Math.max(gg[2],5)*D2R*v.R*.9*Math.min(1.2,p[3]), isSel = c===sel;
     if(!isSel && c[0]!=='kr' && apparent<40) continue;
     if(p[0]<-40||p[0]>W+40||p[1]<-20||p[1]>H+20) continue;
     const fs = clamp(apparent/ (c[1].length+1.5), 12, 22)+(isSel?3:0), w = c[1].length*fs*1.05+8, h = fs*1.3;
     let lx = p[0], ly = p[1];
-    if(isSel){ let b = selBox(v,c); if(!b || b[2]<0 || b[0]>W || b[3]<0 || b[1]>H) b = [p[0]-8,p[1]-8,p[0]+8,p[1]+8]; { lx = (b[0]+b[2])/2; ly = (b[1]+b[3])/2; if(b[3]-b[1]<110 || b[2]-b[0]<w){ const rx = b[2]+w/2+6, lf = b[0]-w/2-6; lx = rx+w/2>W-60 || (landAt(rx,ly) && !landAt(lf,ly) && lf-w/2>60) ? lf : rx; } } }   // 작은 나라는 이름을 바로 옆에
+    if(isSel){ let b = selBox(v,c); if(!b || b[2]<0 || b[0]>W || b[3]<0 || b[1]>H) b = [p[0]-8,p[1]-8,p[0]+8,p[1]+8]; { lx = (b[0]+b[2])/2; ly = (b[1]+b[3])/2; if(b[3]-b[1]<(v.t>.1?60:110) || b[2]-b[0]<w){ const rx = b[2]+w/2+6, lf = b[0]-w/2-6; lx = rx+w/2>W-60 || (landAt(rx,ly) && !landAt(lf,ly) && lf-w/2>60) ? lf : rx; } } }   // 작은 나라는 이름을 바로 옆에
     const r = [lx-w/2,ly-h/2,w,h];
     if(!isSel && boxes.some(b=>r[0]<b[0]+b[2]&&r[0]+r[2]>b[0]&&r[1]<b[1]+b[3]&&r[1]+r[3]>b[1])) continue;
     boxes.push(r);
@@ -544,12 +654,13 @@ function loop(t){
   let busy = false;
   if(fly){
     const k = clamp((performance.now()-fly.t0)/fly.ms,0,1), e = k<.5 ? 2*k*k : 1-Math.pow(-2*k+2,2)/2;
-    lon0 = fly.lon+fly.dl*e; lat0 = fly.lat+fly.dp*e; zoom = Math.exp(fly.lz+fly.dz*e); hd = fly.h+fly.dh*e;
+    lon0 = fly.lon+fly.dl*e; lat0 = fly.lat+fly.dp*e; zoom = Math.exp(fly.lz+fly.dz*e); hd = fly.h+fly.dh*e; tilt = fly.t+fly.dt*e;
     if(k>=1){ fly = null; hd = ((hd+Math.PI)%TAU+TAU)%TAU-Math.PI; } busy = true; dirty = true;
   } else if(vLon||vLat){
     lon0 += vLon*dt; lat0 = clamp(lat0+vLat*dt,-1.48,1.48); const f = Math.pow(.992,dt); vLon *= f; vLat *= f;
     if(Math.abs(vLon)<2e-6/Math.max(1,zoom) && Math.abs(vLat)<2e-6/Math.max(1,zoom)) vLon = vLat = 0; busy = true; dirty = true;
-  } else if(auto && !down()){ lon0 += dt*0.00011/Math.max(1,zoom*.6); busy = true; dirty = true; }
+  } else if(auto && !down()){ if(tilt>.3 && zoom>2) hd += dt*.00016; else lon0 += dt*0.00011/Math.max(1,zoom*.6);   // 기울였을 때는 그 자리를 빙 둘러본다
+    busy = true; dirty = true; }
   if(dirty){ dirty = false; draw(); }
   if(open && (busy || dirty)) raf = requestAnimationFrame(loop); else raf = 0;
 }
