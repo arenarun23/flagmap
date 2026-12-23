@@ -366,7 +366,7 @@ function initGL(){
   // 작은 사진을 먼저 보여 주고, 큰 사진은 기기 메모리에 맞는 크기로 바꾼다
   const mem = navigator.deviceMemory || 8, max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   const want = Math.min(max, lowMem || mem<=2 ? 4096 : mem<=4 ? 6144 : 8192);
-  photo('earth/earth-2k.webp',2048).then(()=>photo('earth/earth-8k.webp',want)).catch(()=>{});
+  photo('earth/earth-2k.webp',2048).catch(()=>{}).then(()=>photo('earth/earth-8k.webp',want)).catch(()=>{});   // 하나를 못 받아도 다른 하나로
 }
 let lowMem = false;
 async function photo(url, w){
