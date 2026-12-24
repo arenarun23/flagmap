@@ -690,6 +690,7 @@ function drawMarks(){
     g.lineJoin = 'round'; g.lineWidth = 3.5; g.strokeStyle = 'rgba(60,25,0,.85)'; g.stroke(); g.fillStyle = ['#fff','#ffd23f','#5fe3c8','#ffa95c'][t[3]]; g.fill();
   }
 }
+const NUDGE = [[0,0],[0,-18],[0,18],[0,-32],[0,32]].concat([0,-14,14,-28,28,-42,42,-56,56].flatMap(y=>[[-22,y],[22,y],[-44,y],[44,y]])).concat([[0,-48],[0,48],[0,-64],[0,64]]);
 function drawLabels(v){
   labs = [];
   const bump = r=>marks.some(m=>m[0]>r[0]-8&&m[0]<r[0]+r[2]+8&&m[1]>r[1]-7&&m[1]<r[1]+r[3]+7);
@@ -709,7 +710,7 @@ function drawLabels(v){
     const fs = clamp(apparent/ (c[1].length+1.5), 12, 22)+(isSel?3:0), w = c[1].length*fs*1.05+8, h = fs*1.3;
     let lx = p[0], ly = p[1];
     if(isSel){ let b = selBox(v,c); if(!b || b[2]<0 || b[0]>W || b[3]<0 || b[1]>H) b = [p[0]-8,p[1]-8,p[0]+8,p[1]+8]; { lx = (b[0]+b[2])/2; ly = (b[1]+b[3])/2; if(b[3]-b[1]<(v.t>.1?60:110) || b[2]-b[0]<w){ const rx = b[2]+w/2+6, lf = b[0]-w/2-6; const okR = rx+w/2<W-60, okL = lf-w/2>60; if(okR || okL) lx = !okR || (okL && landAt(rx,ly) && !landAt(lf,ly)) ? lf : rx; } } }   // 작은 나라는 이름을 바로 옆에
-    for(const dy of [0,-18,18,-32,32]) if(!bump([lx-w/2,ly+dy-h/2,w,h])){ ly += dy; break; }   // 도시 표시를 가리지 않게
+    for(const [dx,dy] of isSel ? NUDGE : NUDGE.slice(0,5)) if(!bump([lx+dx-w/2,ly+dy-h/2,w,h])){ lx += dx; ly += dy; break; }   // 도시 표시를 가리지 않게
     const r = [lx-w/2,ly-h/2,w,h];
     if(!isSel && boxes.some(b=>r[0]<b[0]+b[2]&&r[0]+r[2]>b[0]&&r[1]<b[1]+b[3]&&r[1]+r[3]>b[1])) continue;
     boxes.push(r); labs.push([r,c]);
