@@ -8,7 +8,7 @@ let built = false, ov, cv, g, W = 0, H = 0, dpr = 1, base = 200;
 let countries = [], byCode = {}, noShape = [];
 let lon0 = 128*D2R, lat0 = 30*D2R, hd = 0, zoom = 1;
 let sel = null, hov = null, hoverPt = null;
-let selCity = null, hovCity = null, marks = [], labs = [];   // labs = 화면에 그린 이름 [네모, 나라, 도시]. 도시: cities.js 의 CITY[코드]=[[이름,위도,경도,수도,그림,설명],…]. marks = 지금 화면에 보이는 도시 [x,y,나라,도시]
+let selCity = null, hovCity = null, marks = [], labs = [];   // labs = 화면에 그린 이름 [네모, 나라, 도시]. 도시·섬·산: cities.js 의 CITY[코드]=[[이름,위도,경도,종류,그림,설명],…]. marks = 지금 화면에 보이는 도시 [x,y,나라,도시]
 let auto = true, showNames = true, showGrid = false;
 let open = false, dirty = true, raf = 0, lastT = 0;
 let fly = null, vLon = 0, vLat = 0;
@@ -120,10 +120,11 @@ function ui(){
 .g3-row{flex-basis:100%;display:flex;gap:7px;align-items:center;overflow-x:auto;scrollbar-width:none;touch-action:pan-x}
 .g3-row::-webkit-scrollbar{display:none}.g3-row:empty{display:none}
 .g3-row button{flex:none;height:42px;padding:0 13px;border-radius:21px;background:#fff3d6;color:#6b4a1e;font-size:17px;white-space:nowrap;box-shadow:0 2px 0 #ecd29a}
+.g3-row button.g{background:#e6f3ee;color:#2f7a54;box-shadow:0 2px 0 #b4d8c8;padding:0 11px}.g3-row button.g.on{background:#3f8f6c;color:#fff;box-shadow:0 2px 0 #2b6a4e}
 .g3-row button:active{transform:translateY(2px);box-shadow:none}
 .g3-row i{flex:none;font-style:normal;font-size:44px;line-height:1.1}
 .g3-row p{margin:0;font-size:19px;line-height:1.35;word-break:keep-all;overflow-wrap:anywhere;min-width:0;user-select:none}
-@media (max-width:620px){.g3-row{touch-action:pan-x}.g3-row p{font-size:17px}.g3-row i{font-size:36px}}
+@media (max-width:620px){.g3-row button.g span{display:none}.g3-row button.g{padding:0;width:42px}.g3-row p{font-size:17px}.g3-row i{font-size:36px}}
 @media (max-height:430px){.g3-card{gap:6px;padding:7px 12px}.g3-row p{font-size:16px}.g3-row i{font-size:34px}.g3-b{width:42px;height:42px;font-size:20px}.g3-col{gap:5px}.g3-l,.g3-r{top:58px}.g3-card img{height:40px}.g3-nm b{font-size:20px}.g3-em button{width:40px;height:40px;font-size:22px}.g3-go{min-height:40px;font-size:16px}.g3-hint{display:none}}
 @media (max-width:620px){.g3-hint{display:none}.g3-card{left:58px;right:58px}}`;
   document.head.appendChild(st);
@@ -148,11 +149,12 @@ function ui(){
   <button class="g3-b" id="g3tilt" title="기울여 보기" aria-label="기울여 보기">⛰️</button>
 </div>
 <div class="g3-card" id="g3card"><img id="g3flag" alt=""><div class="g3-nm"><b id="g3ko"></b><span id="g3en"></span></div><div class="g3-em" id="g3em"></div><button class="g3-b" id="g3say" title="이름 듣기" aria-label="이름 듣기" style="border-radius:50%">🔊</button><button class="g3-go" id="g3go">📖 자세히</button><div class="g3-row" id="g3row"></div></div>
-<div class="g3-find" id="g3fp"><div class="g3-fh"><input id="g3q" placeholder="나라나 도시 이름을 써 보세요" autocomplete="off"><button class="g3-b" id="g3fx" aria-label="닫기">✖</button></div><div class="g3-fg" id="g3fg"></div></div>`;
+<div class="g3-find" id="g3fp"><div class="g3-fh"><input id="g3q" placeholder="나라·도시·섬·산 이름을 써 보세요" autocomplete="off"><button class="g3-b" id="g3fx" aria-label="닫기">✖</button></div><div class="g3-fg" id="g3fg"></div></div>`;
   document.body.appendChild(ov);
   cv = ov.querySelector('#g3c'); g = cv.getContext('2d'); glc = ov.querySelector('#g3gl'); sky = ov.querySelector('#g3sky');
   initGL(); loadBorders(); if(!gl) ['g3sat','g3tilt'].forEach(i=>ov.querySelector('#'+i).style.display = 'none');
   const $$ = id => ov.querySelector('#'+id);
+  $$('g3row').addEventListener('wheel', e=>{ if(!e.deltaX){ e.currentTarget.scrollLeft += e.deltaY; e.preventDefault(); } }, {passive:false});   // 마우스 휠로도 옆으로
 
   $$('g3x').onclick = close;
   $$('g3in').onclick = ()=>zoomTo(zoom*1.6);
@@ -284,20 +286,25 @@ function targetZoom(c){
 function pick(c, fl){
   sel = c;
   const gg = GEO[c[0]];
-  if(fl) flyTo(gg[0]*D2R, gg[1]*D2R, targetZoom(c), 0, 1100);
+  cardFor(c);
+  if(fl){ const z = targetZoom(c)*(c[0]==='kr' && W>H ? 1.15 : 1); flyTo(gg[0]*D2R-underCard(z), gg[1]*D2R, z, 0, 1100); }
   else if(zoom<1.3) flyTo(lat0, lon0, 1.3, hd, 500);
-  cardFor(c); dirty = true;
+  dirty = true;
   window.aieduLog && aieduLog('use','globe');   // 횟수만(나라 이름은 보내지 않음)
   stopSpeak(); speak(c[1],'ko-KR');
 }
-/* 도시 */
+/* 도시·섬·산 (종류: 0 도시, 1 수도, 2 섬, 3 산) */
+const KIND = ['도시','수도','섬','산'], ICON = ['','⭐ ','🏝️ ','⛰️ '], groupOf = t=>t[3]>1 ? t[3] : 0;
+let grp = 0;   // 나라 카드에서 고른 묶음: 0 도시, 2 섬, 3 산
 const citiesOf = c=>(window.CITY && CITY[c[0]]) || [];
-const cityKind = (c,t)=>c[1]===t[0] ? (t[3]?'수도':'도시') : c[1]+'의 '+(t[3]?'수도':'도시');
+const cityKind = (c,t)=>(c[1]===t[0] ? '' : c[1]+'의 ')+KIND[t[3]];
 const citySay = (c,t)=>t[0]+'. '+cityKind(c,t)+'. '+t[5];
+// 카드에 가려지지 않게 위로 올릴 각도(카드 높이의 절반)
+const underCard = z=>ov.querySelector('#g3card').offsetHeight/2/(base*z);
 function pickCity(c, t, fl){
-  sel = c;
-  if(fl) flyTo(t[1]*D2R, t[2]*D2R, clamp(Math.max(targetZoom(c)*1.2, 5), 1.3, MAXZ), 0, 1000);
-  cardFor(c, t); dirty = true;
+  sel = c; cardFor(c, t);
+  if(fl){ const z = t[3]===2 ? 14 : clamp(Math.max(targetZoom(c)*1.2, 5), 1.3, MAXZ); flyTo(t[1]*D2R-underCard(z), t[2]*D2R, z, 0, 1000); }
+  dirty = true;
   window.aieduLog && aieduLog('use','globe');   // 횟수만(도시 이름은 보내지 않음)
   stopSpeak(); speak(citySay(c,t),'ko-KR');
 }
@@ -310,15 +317,22 @@ function cityAt(x,y){   // 손가락 크기 안에서 가장 가까운 도시
 const inBox = (r,x,y)=>x>r[0] && x<r[0]+r[2] && y>r[1]-3 && y<r[1]+r[3]+3;
 function cardFor(c, t){
   const card = ov.querySelector('#g3card'), row = ov.querySelector('#g3row'), go = ov.querySelector('#g3go');
+  if(t) grp = groupOf(t); else if(c && card.dataset.code!==c[0]) grp = 0;
   selCity = t||null; row.textContent = ''; row.scrollLeft = 0; card.dataset.code = c ? c[0] : ''; go.textContent = t ? '🗺️ 나라 보기' : '📖 자세히';
   if(!c){ card.classList.remove('show'); return; }
   const im = ov.querySelector('#g3flag'); im.src = flagURL(c[0]); im.alt = c[1]+' 국기';
   ov.querySelector('#g3ko').textContent = c[1]; ov.querySelector('#g3en').textContent = c[2];
   const em = ov.querySelector('#g3em'); em.textContent = '';
   if(t){
-    ov.querySelector('#g3ko').textContent = t[0]; ov.querySelector('#g3en').textContent = (t[3]?'⭐ ':'')+cityKind(c,t);
+    ov.querySelector('#g3ko').textContent = t[0]; ov.querySelector('#g3en').textContent = ICON[t[3]]+cityKind(c,t);
     const i = el('i'), d = el('p'); i.textContent = t[4]; d.textContent = t[5]; row.append(i,d);
-  } else citiesOf(c).forEach(q=>{ const b = el('button'); b.textContent = (q[3]?'⭐ ':'')+q[0]; b.setAttribute('aria-label', q[0]+' '+cityKind(c,q)); b.onclick = ()=>pickCity(c,q,true); row.appendChild(b); });
+  } else {
+    const all = citiesOf(c), has = g=>all.some(q=>groupOf(q)===g); if(!has(grp)) grp = 0;
+    if(has(2) || has(3)) [[0,'🏙️','도시'],[2,'🏝️','섬'],[3,'⛰️','산']].forEach(([k,e,n])=>{ if(!has(k)) return; const b = el('button', 'g'+(k===grp?' on':'')); b.textContent = e; b.appendChild(el('span','',' '+n)); b.title = n; b.setAttribute('aria-label', n); b.setAttribute('aria-pressed', k===grp); b.onclick = ()=>{ grp = k; cardFor(c); dirty = true; }; row.appendChild(b); });
+    const chip = (cc,q)=>{ const b = el('button'); b.textContent = (q[3]===1?'⭐ ':'')+q[0]; b.setAttribute('aria-label', q[0]+' '+cityKind(cc,q)); b.onclick = ()=>pickCity(cc,q,true); row.appendChild(b); };
+    all.forEach(q=>groupOf(q)===grp && chip(c,q));
+    if(c[0]==='kr' && grp===3) citiesOf(byCode.kp).forEach(q=>q[3]===3 && chip(byCode.kp,q));   // 백두산·금강산도 함께
+  }
   const cu = !t && window.CULT && CULT[c[0]];
   ['전통 문화','전통 음식','전통 옷'].forEach((nm,i)=>{
     if(!cu || !cu[i]) return;
@@ -620,7 +634,7 @@ function draw(){
   }
   g.restore();
   drawMarks(); if(showNames) drawLabels(v);
-  if(hovCity && hoverPt){ if(hovCity[3]!==selCity) tip((hovCity[3][3]?'⭐ ':'')+hovCity[3][0], hoverPt.x+14, hoverPt.y+18); }
+  if(hovCity && hoverPt){ if(hovCity[3]!==selCity) tip(ICON[hovCity[3][3]]+hovCity[3][0], hoverPt.x+14, hoverPt.y+18); }
   else if(hov && hov!==sel && hoverPt) tip(hov[1], hoverPt.x+14, hoverPt.y+18);
   // 나침반·기울기 단추
   ov.querySelector('#g3tilt').classList.toggle('on', tilt>.05);
@@ -649,6 +663,7 @@ function selBox(v,c){
   return b[0]<1e9 ? b : null;
 }
 // 지금 보여 줄 도시 고르기: 고른 나라의 도시 → 다른 나라 수도 → (가까이서) 다른 도시. 서로 붙으면 뒤의 것은 뺀다
+const PLACE = new Set(['kr','kp'].flatMap(k=>((window.CITY&&CITY[k])||[]).map(t=>t[0])));
 function findMarks(v){
   marks = []; if(!showNames) labs = []; if(!showNames || zoom<1.6) return;
   const add = (c,t,gap)=>{
@@ -659,20 +674,23 @@ function findMarks(v){
     marks.push([p[0],p[1],c,t]);
   };
   if(selCity) add(sel,selCity,0);
-  if(sel) citiesOf(sel).forEach(t=>{ if(t!==selCity) add(sel,t,11); });
-  if(zoom>=2.4) C.forEach(c=>{ if(c!==sel && GEO[c[0]]) citiesOf(c).forEach(t=>t[3] && add(c,t,26)); });
-  if(zoom>=4.5) C.forEach(c=>{ if(c!==sel && GEO[c[0]]) citiesOf(c).forEach(t=>t[3] || add(c,t,34)); });
+  if(sel) for(const now of [true,false]) citiesOf(sel).forEach(t=>{ if(t!==selCity && (groupOf(t)===grp)===now) add(sel,t,now?11:20); });   // 카드에서 고른 묶음(도시·섬·산)이 먼저
+  if(zoom>=3.2 && sel!==byCode.kp) citiesOf(byCode.kp).forEach(t=>t[0]==='백두산' && add(byCode.kp,t,20));
+  if(zoom>=2.4) C.forEach(c=>{ if(c!==sel && GEO[c[0]]) citiesOf(c).forEach(t=>t[3]===1 && add(c,t,26)); });
+  if(zoom>=4.5) C.forEach(c=>{ if(c!==sel && GEO[c[0]]) citiesOf(c).forEach(t=>t[3]===1 || add(c,t,34)); });
 }
 function drawMarks(){
   for(const [x,y,c,t] of marks){
     const on = t===selCity, k = c===sel ? 1 : .8;
     if(on){ g.beginPath(); g.arc(x,y,15,0,TAU); g.fillStyle = 'rgba(255,95,154,.45)'; g.fill(); g.lineWidth = 2; g.strokeStyle = '#fff'; g.stroke(); }
     g.beginPath();
-    if(t[3]){ for(let i=0;i<10;i++){ const r = (i&1?4.2:9.5)*k, a = -Math.PI/2+i*Math.PI/5; g[i?'lineTo':'moveTo'](x+r*Math.cos(a),y+r*Math.sin(a)); } g.closePath(); }
+    if(t[3]===3){ g.moveTo(x,y-8*k); g.lineTo(x+8*k,y+6*k); g.lineTo(x-8*k,y+6*k); g.closePath(); }
+    else if(t[3]===1){ for(let i=0;i<10;i++){ const r = (i&1?4.2:9.5)*k, a = -Math.PI/2+i*Math.PI/5; g[i?'lineTo':'moveTo'](x+r*Math.cos(a),y+r*Math.sin(a)); } g.closePath(); }
     else g.arc(x,y,5*k,0,TAU);
-    g.lineJoin = 'round'; g.lineWidth = 3.5; g.strokeStyle = 'rgba(60,25,0,.85)'; g.stroke(); g.fillStyle = t[3] ? '#ffd23f' : '#fff'; g.fill();
+    g.lineJoin = 'round'; g.lineWidth = 3.5; g.strokeStyle = 'rgba(60,25,0,.85)'; g.stroke(); g.fillStyle = ['#fff','#ffd23f','#5fe3c8','#ffa95c'][t[3]]; g.fill();
   }
 }
+const NUDGE = [[0,0],[0,-18],[0,18],[0,-32],[0,32]].concat([0,-14,14,-28,28,-42,42,-56,56].flatMap(y=>[[-22,y],[22,y],[-44,y],[44,y]])).concat([[0,-48],[0,48],[0,-64],[0,64]]);
 function drawLabels(v){
   labs = [];
   const bump = r=>marks.some(m=>m[0]>r[0]-8&&m[0]<r[0]+r[2]+8&&m[1]>r[1]-7&&m[1]<r[1]+r[3]+7);
@@ -692,7 +710,7 @@ function drawLabels(v){
     const fs = clamp(apparent/ (c[1].length+1.5), 12, 22)+(isSel?3:0), w = c[1].length*fs*1.05+8, h = fs*1.3;
     let lx = p[0], ly = p[1];
     if(isSel){ let b = selBox(v,c); if(!b || b[2]<0 || b[0]>W || b[3]<0 || b[1]>H) b = [p[0]-8,p[1]-8,p[0]+8,p[1]+8]; { lx = (b[0]+b[2])/2; ly = (b[1]+b[3])/2; if(b[3]-b[1]<(v.t>.1?60:110) || b[2]-b[0]<w){ const rx = b[2]+w/2+6, lf = b[0]-w/2-6; const okR = rx+w/2<W-60, okL = lf-w/2>60; if(okR || okL) lx = !okR || (okL && landAt(rx,ly) && !landAt(lf,ly)) ? lf : rx; } } }   // 작은 나라는 이름을 바로 옆에
-    for(const dy of [0,-18,18,-32,32]) if(!bump([lx-w/2,ly+dy-h/2,w,h])){ ly += dy; break; }   // 도시 표시를 가리지 않게
+    for(const [dx,dy] of isSel ? NUDGE : NUDGE.slice(0,5)) if(!bump([lx+dx-w/2,ly+dy-h/2,w,h])){ lx += dx; ly += dy; break; }   // 도시 표시를 가리지 않게
     const r = [lx-w/2,ly-h/2,w,h];
     if(!isSel && boxes.some(b=>r[0]<b[0]+b[2]&&r[0]+r[2]>b[0]&&r[1]<b[1]+b[3]&&r[1]+r[3]>b[1])) continue;
     boxes.push(r); labs.push([r,c]);
@@ -705,9 +723,10 @@ function drawLabels(v){
     const on = t===selCity, fs = on?18:c===sel?16:13, w = t[0].length*fs*.95+6, h = fs*1.25;
     const at = [[x+13+w/2,y],[x-13-w/2,y],[x,y+12+h/2],[x,y-12-h/2]].find(([a,b])=>a-w/2>0 && a+w/2<W && !boxes.some(q=>a-w/2<q[0]+q[2]&&a+w/2>q[0]&&b-h/2<q[1]+q[3]&&b+h/2>q[1])) || (on ? [x,y-14-h/2] : null);
     if(!at) continue; { const r = [at[0]-w/2,at[1]-h/2,w,h]; boxes.push(r); labs.push([r,c,t]); }
-    label(t[0],at[0],at[1],fs,S?(t[3]?'#ffe9a0':'#fff'):(t[3]?'#9a5a00':'#3b2a5c'),S?dark:'rgba(255,255,255,.95)');
+    label(t[0],at[0],at[1],fs,S?['#fff','#ffe9a0','#b5fff0','#ffd2a3'][t[3]]:['#3b2a5c','#9a5a00','#00705c','#a8480a'][t[3]],S?dark:'rgba(255,255,255,.95)');
   }
   if(S && zoom>=1.3) for(const [t,la,lo] of LANDFORMS){
+    if(PLACE.has(t)) continue;   // cities.js 에 설명이 있는 섬·산은 위에서 그렸다
     const p = projPt(v,la*D2R,lo*D2R); if(p[2]<.35) continue;
     const peak = /[가-힣]산$/.test(t); const isle = /도$/.test(t); if(peak && zoom<3.2 || isle && zoom<6) continue;
     const fs = 13, w = (t.length+1.5)*fs, y = t==='독도'?p[1]+13:peak||isle?p[1]-12:p[1], r = [p[0]-w/2,y-9,w,18];
